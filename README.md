@@ -1,4 +1,4 @@
-# podcast — research-driven podcast generator
+# quick-pod — research-driven podcast generator
 
 A simple Go binary that turns a topic into a 15–20 minute podcast:
 
@@ -22,14 +22,14 @@ endpoint** (TypeSafe Jev / llama.cpp `/v1/systemone`) for the pass/fail verdict.
 ## Build
 
 ```
-go build -o podcast ./cmd/podcast
+go build -o quick-pod ./cmd/podcast
 ```
 
 No external services are required to build or test. Tests run offline
 (`httptest` mocks + golden files), and there is an offline dev mode:
 
 ```
-./podcast --topic "..." --mock      # deterministic mock LLM, no network
+./quick-pod --topic "..." --mock      # deterministic mock LLM, no network
 ```
 
 ## Quick start
@@ -43,15 +43,15 @@ cp examples/podcasts.yaml podcasts.yaml
 export LLM_API_KEY=...
 
 # 3. run
-./podcast --topic "retrieval-augmented generation" \
+./quick-pod --topic "retrieval-augmented generation" \
   --docs ../papers/attention.pdf \
   --docs 1706.03762
 
 # 4. stop before audio (no TTS spend)
-./podcast --topic "..." --dry-run
+./quick-pod --topic "..." --dry-run
 
 # 5. offline dev run (no config needed)
-./podcast --topic "..." --mock
+./quick-pod --topic "..." --mock
 ```
 
 ## How it works
