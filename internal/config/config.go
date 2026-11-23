@@ -20,31 +20,32 @@ import (
 // LLMConfig is the OpenAI-compatible chat-completions client settings shared by
 // the primary LLM and the critic.
 type LLMConfig struct {
-	BaseURL    string  `yaml:"base_url" json:"base_url"`    // e.g. "http://127.0.0.1:8080/v1"
-	APIKey     string  `yaml:"api_key" json:"api_key"`     // env-var reference or literal; may be empty for open local servers
-	Model      string  `yaml:"model" json:"model"`       // model name reported by the server
+	BaseURL     string  `yaml:"base_url" json:"base_url"`       // e.g. "http://127.0.0.1:8080/v1"
+	APIKey      string  `yaml:"api_key" json:"api_key"`         // env-var reference or literal; may be empty for open local servers
+	Model       string  `yaml:"model" json:"model"`             // model name reported by the server
 	Temperature float64 `yaml:"temperature" json:"temperature"` // default 0.7 | critic default 0.2
 	MaxTokens   int     `yaml:"max_tokens" json:"max_tokens"`   // default 4096 | critic default 2048
 }
 
 // CriticConfig is the independent critic/decision model.
 type CriticConfig struct {
-	LLM     LLMConfig       `yaml:"llm" json:"llm"`
-	Decision string         `yaml:"decision" json:"decision"` // "llm" | "systemone"
+	LLM       LLMConfig       `yaml:"llm" json:"llm"`
+	Decision  string          `yaml:"decision" json:"decision"` // "llm" | "systemone"
 	Systemone SystemoneConfig `yaml:"systemone" json:"systemone"`
-	Grammar   string         `yaml:"grammar" json:"grammar"`   // optional path to a GBNF grammar (llama.cpp only)
+	Grammar   string          `yaml:"grammar" json:"grammar"` // optional path to a GBNF grammar (llama.cpp only)
 	// SchemaStyle controls how structured output is requested:
 	//   "llamacpp" (default) -> top-level "json_schema" request field
 	//   "openai"            -> response_format json_schema (OpenAI)
-	SchemaStyle string         `yaml:"schema_style" json:"schema_style"`
+	SchemaStyle string `yaml:"schema_style" json:"schema_style"`
 }
 
 // SystemoneConfig configures the decision endpoint (TypeSafe Jev / llama.cpp /v1/systemone).
 type SystemoneConfig struct {
-	BaseURL string  `yaml:"base_url" json:"base_url"`        // e.g. "http://127.0.0.1:8080/v1"
-	Path    string  `yaml:"path" json:"path"`              // default "/v1/systemone"
-	APIKey  string  `yaml:"api_key" json:"api_key"`           // optional
-	Threshold float64 `yaml:"threshold" json:"threshold"`      // default 0.5; noul probability needed for "pass"
+	BaseURL   string  `yaml:"base_url" json:"base_url"`   // e.g. "http://127.0.0.1:8080/v1"
+	Model     string  `yaml:"model" json:"model"`         // e.g. "my-decision-model"
+	Path      string  `yaml:"path" json:"path"`           // default "/v1/systemone"
+	APIKey    string  `yaml:"api_key" json:"api_key"`     // optional
+	Threshold float64 `yaml:"threshold" json:"threshold"` // default 0.5; noul probability needed for "pass"
 }
 
 // TTSConfig points the synth client at any OpenAI-compatible /v1/audio/speech endpoint.
@@ -53,15 +54,15 @@ type TTSConfig struct {
 	APIKey  string  `yaml:"api_key" json:"api_key"`
 	Model   string  `yaml:"model" json:"model"`
 	Voice   string  `yaml:"voice" json:"voice"`
-	Format  string  `yaml:"format" json:"format"`  // wav | mp3 | opus | aac | flac | pcm (server-dependent)
+	Format  string  `yaml:"format" json:"format"` // wav | mp3 | opus | aac | flac | pcm (server-dependent)
 	Speed   float64 `yaml:"speed" json:"speed"`   // default 1.0
 }
 
 // SearchConfig configures the general (non-arxiv) search provider.
 type SearchConfig struct {
-	Provider string `yaml:"provider" json:"provider"` // none | brave | tavily | serper
-	APIKey   string `yaml:"api_key" json:"api_key"`
-	MaxResults int `yaml:"max_results_per_query" json:"max_results_per_query"` // default 8
+	Provider   string `yaml:"provider" json:"provider"` // none | brave | tavily | serper
+	APIKey     string `yaml:"api_key" json:"api_key"`
+	MaxResults int    `yaml:"max_results_per_query" json:"max_results_per_query"` // default 8
 }
 
 // SourcesConfig configures what the research agent may fetch.
@@ -72,36 +73,36 @@ type SourcesConfig struct {
 
 // PipelineConfig tunes the research/write/critique loop.
 type PipelineConfig struct {
-	MaxIterations     int     `yaml:"max_iterations" json:"max_iterations"`     // default 4
-	TargetMinutes     int     `yaml:"target_minutes" json:"target_minutes"`     // default 17, must be 15..20
-	WordsPerMinute    int     `yaml:"words_per_minute" json:"words_per_minute"`   // default 150
-	PassThreshold     float64 `yaml:"pass_threshold" json:"pass_threshold"`      // default 0.8, for the llm decision path
-	MaxResearchSteps  int     `yaml:"max_research_steps" json:"max_research_steps"`  // default 8
-	TimeBudget        string  `yaml:"time_budget" json:"time_budget"`         // e.g. "10m", default 10m
+	MaxIterations    int     `yaml:"max_iterations" json:"max_iterations"`         // default 4
+	TargetMinutes    int     `yaml:"target_minutes" json:"target_minutes"`         // default 17, must be 15..20
+	WordsPerMinute   int     `yaml:"words_per_minute" json:"words_per_minute"`     // default 150
+	PassThreshold    float64 `yaml:"pass_threshold" json:"pass_threshold"`         // default 0.8, for the llm decision path
+	MaxResearchSteps int     `yaml:"max_research_steps" json:"max_research_steps"` // default 8
+	TimeBudget       string  `yaml:"time_budget" json:"time_budget"`               // e.g. "10m", default 10m
 }
 
 // PathsConfig configures output and cache locations.
 type PathsConfig struct {
 	OutputDir string `yaml:"output_dir" json:"output_dir"` // default "out"
-	CacheDir  string `yaml:"cache_dir" json:"cache_dir"`  // optional
+	CacheDir  string `yaml:"cache_dir" json:"cache_dir"`   // optional
 }
 
 // PromptsConfig holds prompt overrides. Inline wins over files, both win over the baked-in defaults.
 type PromptsConfig struct {
 	Overrides map[string]string `yaml:"overrides" json:"overrides"` // inline prompt text
-	Files     map[string]string `yaml:"files" json:"files"`     // paths to prompt files
+	Files     map[string]string `yaml:"files" json:"files"`         // paths to prompt files
 }
 
 // Config is the root configuration object.
 type Config struct {
-	LLM     LLMConfig     `yaml:"llm" json:"llm"`
-	Critic  CriticConfig  `yaml:"critic" json:"critic"`
-	TTS     TTSConfig     `yaml:"tts" json:"tts"`
-	Search  SearchConfig  `yaml:"search" json:"search"`
-	Sources SourcesConfig `yaml:"sources" json:"sources"`
+	LLM      LLMConfig      `yaml:"llm" json:"llm"`
+	Critic   CriticConfig   `yaml:"critic" json:"critic"`
+	TTS      TTSConfig      `yaml:"tts" json:"tts"`
+	Search   SearchConfig   `yaml:"search" json:"search"`
+	Sources  SourcesConfig  `yaml:"sources" json:"sources"`
 	Pipeline PipelineConfig `yaml:"pipeline" json:"pipeline"`
-	Paths   PathsConfig   `yaml:"paths" json:"paths"`
-	Prompts PromptsConfig `yaml:"prompts" json:"prompts"`
+	Paths    PathsConfig    `yaml:"paths" json:"paths"`
+	Prompts  PromptsConfig  `yaml:"prompts" json:"prompts"`
 }
 
 // envVarRe matches ${VAR} references in the raw file.
@@ -110,10 +111,10 @@ var envVarRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // Default returns a Config with the default values for every field.
 func Default() *Config {
 	return &Config{
-		LLM:  LLMConfig{Temperature: 0.7, MaxTokens: 4096},
+		LLM: LLMConfig{Temperature: 0.7, MaxTokens: 4096},
 		Critic: CriticConfig{
-			LLM:        LLMConfig{Temperature: 0.2, MaxTokens: 2048},
-			Decision:   "llm",
+			LLM:         LLMConfig{Temperature: 0.2, MaxTokens: 2048},
+			Decision:    "llm",
 			SchemaStyle: "llamacpp",
 		},
 		Search:   SearchConfig{Provider: "none", MaxResults: 8},

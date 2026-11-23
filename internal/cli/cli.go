@@ -277,7 +277,7 @@ func clients(cfg *config.Config, opts Options) (*llm.Client, *llm.Client, decisi
 
 	var decisionModel decision.Model
 	if cfg.Critic.Decision == "systemone" {
-		decisionModel = decision.NewSystemone(cfg.Critic.Systemone.BaseURL, cfg.Critic.Systemone.Path, cfg.Critic.Systemone.APIKey, cfg.Critic.Systemone.Threshold, nil)
+		decisionModel = decision.NewSystemone(cfg.Critic.Systemone.BaseURL, cfg.Critic.Systemone.Model, cfg.Critic.Systemone.Path, cfg.Critic.Systemone.APIKey, cfg.Critic.Systemone.Threshold, nil)
 	}
 	return primary, critic, decisionModel, nil
 }

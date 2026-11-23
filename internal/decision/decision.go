@@ -15,17 +15,17 @@ import (
 
 // Input is the payload the decision model evaluates.
 type Input struct {
-	Topic          string
-	ScriptSummary  string
+	Topic           string
+	ScriptSummary   string
 	CritiqueSummary string // compact JSON/text summary of the full critique
 }
 
 // Result is the decision verdict.
 type Result struct {
-	Pass   bool      `json:"pass"`
-	Source string    `json:"source"` // "llm" | "systemone"
-	Score  float64   `json:"score"`
-	Reason string    `json:"reason"`
+	Pass   bool    `json:"pass"`
+	Source string  `json:"source"` // "llm" | "systemone"
+	Score  float64 `json:"score"`
+	Reason string  `json:"reason"`
 }
 
 // Model is the decision interface (systemone + future providers).
@@ -35,36 +35,38 @@ type Model interface {
 
 // Systemone is a TypeSafe Jev / llama.cpp /v1/systemone client.
 type Systemone struct {
-	BaseURL string
-	Path    string // default "/v1/systemone"
-	APIKey  string
+	BaseURL   string
+	Path      string // default "/v1/systemone"
+	APIKey    string
+	Model     string
 	Threshold float64 // noul probability needed to pass (default 0.5)
-	HTTP    *http.Client
+	HTTP      *http.Client
 }
 
 type systemoneRequest struct {
-	State    string `json:"state"`
+	Model     string                  `json:"model"`
+	State     string                  `json:"state"`
 	Questions map[string]questionSpec `json:"questions"`
 }
 
 type questionSpec struct {
-	Type        string            `json:"type"`
-	Instructions string           `json:"instructions"`
-	Criteria    map[string]any    `json:"criteria,omitempty"`
+	Type         string         `json:"type"`
+	Instructions string         `json:"instructions"`
+	Criteria     map[string]any `json:"criteria,omitempty"`
 }
 
 type systemoneResponse struct {
 	Answers map[string]struct {
-		Type      string  `json:"type"`
-		Noul      float64 `json:"noul"`
-		Choice   string   `json:"choice"`
-		Score    float64 `json:"score"`
+		Type       string  `json:"type"`
+		Noul       float64 `json:"noul"`
+		Choice     string  `json:"choice"`
+		Score      float64 `json:"score"`
 		Confidence float64 `json:"confidence"`
 	} `json:"answers"`
 }
 
 // NewSystemone builds the adapter with sane defaults.
-func NewSystemone(baseURL, path, apiKey string, threshold float64, httpClient *http.Client) *Systemone {
+func NewSystemone(baseURL, model, path, apiKey string, threshold float64, httpClient *http.Client) *Systemone {
 	if path == "" {
 		path = "/v1/systemone"
 	}
@@ -74,7 +76,7 @@ func NewSystemone(baseURL, path, apiKey string, threshold float64, httpClient *h
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 2 * time.Minute}
 	}
-	return &Systemone{BaseURL: baseURL, Path: path, APIKey: apiKey, Threshold: threshold, HTTP: httpClient}
+	return &Systemone{BaseURL: baseURL, Model: model, Path: path, APIKey: apiKey, Threshold: threshold, HTTP: httpClient}
 }
 
 // Decide posts the state to the decision endpoint.
@@ -94,10 +96,11 @@ func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
 	}
 
 	reqBody := systemoneRequest{
+		Model: s.Model,
 		State: state,
 		Questions: map[string]questionSpec{
 			"pass": {
-				Type:        "noul",
+				Type:         "noul",
 				Instructions: "Is this draft podcast script a good fit for the user's topic and ready to be recorded as-is?",
 				Criteria: map[string]any{
 					"false": "the script does not fit the topic, is weak or not ready to record",
