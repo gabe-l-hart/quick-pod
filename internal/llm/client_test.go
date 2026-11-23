@@ -28,7 +28,7 @@ func TestChatRoundTrip(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL+"/v1", "testkey", "test-model", 0.5, 128, "llamacpp")
+	c := New(srv.URL+"/v1", "testkey", "test-model", 0.5, 128, "llamacpp", false)
 	resp, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}}, ChatOptions{MaxTokens: 64})
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +66,7 @@ func TestChatJSONSchemaTopLevel(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL+"/v1", "", "m", 0.2, 128, "llamacpp")
+	c := New(srv.URL+"/v1", "", "m", 0.2, 128, "llamacpp", false)
 	schema := map[string]any{"title": "T", "type": "object"}
 	_, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}}, ChatOptions{ResponseFormat: schema})
 	if err != nil {
@@ -91,7 +91,7 @@ func TestChatJSONSchemaOpenAIStyle(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL+"/v1", "", "m", 0.2, 128, "openai")
+	c := New(srv.URL+"/v1", "", "m", 0.2, 128, "openai", false)
 	schema := map[string]any{"title": "T", "type": "object"}
 	_, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}}, ChatOptions{ResponseFormat: schema})
 	if err != nil {
@@ -112,7 +112,7 @@ func TestChatRetryOnServerError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL+"/v1", "", "m", 0.2, 128, "llamacpp")
+	c := New(srv.URL+"/v1", "", "m", 0.2, 128, "llamacpp", false)
 	c.Retries = 1
 	resp, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}}, ChatOptions{})
 	if err != nil {
@@ -133,7 +133,7 @@ func TestToolCallRoundTrip(t *testing.T) {
 	}))
 	defer srv.Close()
 	
-	c := New(srv.URL+"/v1", "", "m", 0.2, 128, "llamacpp")
+	c := New(srv.URL+"/v1", "", "m", 0.2, 128, "llamacpp", false)
 	resp, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}}, ChatOptions{
 		Tools: []Tool{{Type: "function", Function: FunctionDef{Name: "web_search"}}},
 	})

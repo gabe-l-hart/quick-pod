@@ -23,7 +23,7 @@ func TestSystemoneDecide(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	model := NewSystemone(srv.URL+"/v1", "/v1/systemone", "", 0.5, nil)
+	model := NewSystemone(srv.URL+"/v1", "model-name", "/v1/systemone", "", 0.5, nil, false)
 	res, err := model.Decide(context.Background(), Input{Topic: "test topic", ScriptSummary: "hello", CritiqueSummary: "score 0.9"})
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func TestSystemoneFail(t *testing.T) {
 		fmt.Fprint(w, `{"answers":{"pass":{"type":"noul","noul":0.31}},"usage":{"input_tokens":10,"output_tokens":0}}`)
 	}))
 	defer srv.Close()
-	model := NewSystemone(srv.URL+"/v1", "/v1/systemone", "", 0.5, nil)
+	model := NewSystemone(srv.URL+"/v1", "model-name", "/v1/systemone", "", 0.5, nil, false)
 	res, err := model.Decide(context.Background(), Input{Topic: "test topic"})
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestSystemoneHTTPError(t *testing.T) {
 		fmt.Fprint(w, `{"error":"bad request"}`)
 	}))
 	defer srv.Close()
-	model := NewSystemone(srv.URL+"/v1", "/v1/systemone", "", 0.5, nil)
+	model := NewSystemone(srv.URL+"/v1", "model-name", "/v1/systemone", "", 0.5, nil, false)
 	_, err := model.Decide(context.Background(), Input{Topic: "test"})
 	if err == nil {
 		t.Fatal("expected error")

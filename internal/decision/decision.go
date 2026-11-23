@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -41,6 +42,10 @@ type Systemone struct {
 	Model     string
 	Threshold float64 // noul probability needed to pass (default 0.5)
 	HTTP      *http.Client
+	// Verbose, when true, logs the JSON body of every outbound decision
+	// request. The body contains the "model" field but no Authorization header,
+	// so no secrets are emitted.
+	Verbose bool
 }
 
 type systemoneRequest struct {
@@ -65,8 +70,10 @@ type systemoneResponse struct {
 	} `json:"answers"`
 }
 
-// NewSystemone builds the adapter with sane defaults.
-func NewSystemone(baseURL, model, path, apiKey string, threshold float64, httpClient *http.Client) *Systemone {
+// NewSystemone builds the adapter with sane defaults. verbose controls whether
+// the JSON body of each outbound Decide request is written to the standard
+// logger (it carries the "model" field but no Authorization header).
+func NewSystemone(baseURL, model, path, apiKey string, threshold float64, httpClient *http.Client, verbose bool) *Systemone {
 	if path == "" {
 		path = "/v1/systemone"
 	}
@@ -76,7 +83,7 @@ func NewSystemone(baseURL, model, path, apiKey string, threshold float64, httpCl
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 2 * time.Minute}
 	}
-	return &Systemone{BaseURL: baseURL, Model: model, Path: path, APIKey: apiKey, Threshold: threshold, HTTP: httpClient}
+	return &Systemone{BaseURL: baseURL, Model: model, Path: path, APIKey: apiKey, Threshold: threshold, HTTP: httpClient, Verbose: verbose}
 }
 
 // Decide posts the state to the decision endpoint.
@@ -112,6 +119,9 @@ func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("systemone: encode request: %w", err)
+	}
+	if s.Verbose {
+		log.Printf("systemone request body: %s", string(payload))
 	}
 
 	url := strings.TrimRight(s.BaseURL, "/") + s.Path

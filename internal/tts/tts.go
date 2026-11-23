@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -23,17 +24,21 @@ type Client struct {
 	Format  string
 	Speed   float64
 	HTTP    *http.Client
+	// Verbose, when true, logs the JSON body of every Synthesize request
+	// (the request body carries the "model" field but no Authorization header).
+	Verbose bool
 }
 
-// New constructs the client.
-func New(baseURL, apiKey, model, voice, format string, speed float64) *Client {
+// New constructs the client. verbose controls whether each Synthesize request
+// body is written to the standard logger.
+func New(baseURL, apiKey, model, voice, format string, speed float64, verbose bool) *Client {
 	if format == "" {
 		format = "wav"
 	}
 	if speed == 0 {
 		speed = 1.0
 	}
-	return &Client{BaseURL: baseURL, APIKey: apiKey, Model: model, Voice: voice, Format: format, Speed: speed, HTTP: &http.Client{Timeout: 5 * time.Minute}}
+	return &Client{BaseURL: baseURL, APIKey: apiKey, Model: model, Voice: voice, Format: format, Speed: speed, HTTP: &http.Client{Timeout: 5 * time.Minute}, Verbose: verbose}
 }
 
 // Synthesize renders one chunk of text and returns the audio bytes.
@@ -55,6 +60,9 @@ func (c *Client) Synthesize(ctx context.Context, text string) ([]byte, error) {
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, err
+	}
+	if c.Verbose {
+		log.Printf("tts request body: %s", string(payload))
 	}
 	// base_url like "http://host/v1" → "/audio/speech"
 	endpoint := strings.TrimRight(c.BaseURL, "/") + "/audio/speech"

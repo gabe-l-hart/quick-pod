@@ -153,7 +153,7 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 
 	if !opts.DryRun && !opts.Mock && (verdict || opts.ForceRender) {
 		logf("rendering audio...")
-		audioPath, audioFormat, audioChunks, audioSeconds, audioErr = renderAudio(ctx, cfg, result.Script, episodeDir, logf)
+		audioPath, audioFormat, audioChunks, audioSeconds, audioErr = renderAudio(ctx, cfg, result.Script, episodeDir, logf, opts.Verbose)
 		if audioErr != nil {
 			logf("audio: FAILED: %v", audioErr)
 		} else {
@@ -263,8 +263,8 @@ func fileExists(p string) bool {
 
 // clients builds the primary/critic LLM clients and the decision model.
 func clients(cfg *config.Config, opts Options) (*llm.Client, *llm.Client, decision.Model, error) {
-	primary := llm.New(cfg.LLM.BaseURL, cfg.LLM.APIKey, cfg.LLM.Model, cfg.LLM.Temperature, cfg.LLM.MaxTokens, cfg.Critic.SchemaStyle)
-	critic := llm.New(cfg.Critic.LLM.BaseURL, cfg.Critic.LLM.APIKey, cfg.Critic.LLM.Model, cfg.Critic.LLM.Temperature, cfg.Critic.LLM.MaxTokens, cfg.Critic.SchemaStyle)
+	primary := llm.New(cfg.LLM.BaseURL, cfg.LLM.APIKey, cfg.LLM.Model, cfg.LLM.Temperature, cfg.LLM.MaxTokens, cfg.Critic.SchemaStyle, opts.Verbose)
+	critic := llm.New(cfg.Critic.LLM.BaseURL, cfg.Critic.LLM.APIKey, cfg.Critic.LLM.Model, cfg.Critic.LLM.Temperature, cfg.Critic.LLM.MaxTokens, cfg.Critic.SchemaStyle, opts.Verbose)
 
 	// optional strict GBNF for the critic (llama.cpp only)
 	if cfg.Critic.Grammar != "" {
@@ -277,14 +277,14 @@ func clients(cfg *config.Config, opts Options) (*llm.Client, *llm.Client, decisi
 
 	var decisionModel decision.Model
 	if cfg.Critic.Decision == "systemone" {
-		decisionModel = decision.NewSystemone(cfg.Critic.Systemone.BaseURL, cfg.Critic.Systemone.Model, cfg.Critic.Systemone.Path, cfg.Critic.Systemone.APIKey, cfg.Critic.Systemone.Threshold, nil)
+		decisionModel = decision.NewSystemone(cfg.Critic.Systemone.BaseURL, cfg.Critic.Systemone.Model, cfg.Critic.Systemone.Path, cfg.Critic.Systemone.APIKey, cfg.Critic.Systemone.Threshold, nil, opts.Verbose)
 	}
 	return primary, critic, decisionModel, nil
 }
 
 // ---- rendering ----
 
-func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Script, episodeDir string, logf func(string, ...any)) (string, string, int, float64, error) {
+func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Script, episodeDir string, logf func(string, ...any), verbose bool) (string, string, int, float64, error) {
 	if script == nil {
 		return "", "", 0, 0, fmt.Errorf("no script")
 	}
@@ -292,7 +292,7 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 		return "", "", 0, 0, fmt.Errorf("script has no segments")
 	}
 
-	client := tts.New(cfg.TTS.BaseURL, cfg.TTS.APIKey, cfg.TTS.Model, cfg.TTS.Voice, cfg.TTS.Format, cfg.TTS.Speed)
+	client := tts.New(cfg.TTS.BaseURL, cfg.TTS.APIKey, cfg.TTS.Model, cfg.TTS.Voice, cfg.TTS.Format, cfg.TTS.Speed, verbose)
 
 	if err := os.MkdirAll(episodeDir, 0o755); err != nil {
 		return "", "", 0, 0, err

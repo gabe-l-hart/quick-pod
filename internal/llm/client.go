@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -93,10 +94,15 @@ type Client struct {
 	// DefaultGrammar is injected as the "grammar" request field on every
 	// Chat call unless the call already provides one (llama.cpp only).
 	DefaultGrammar string
+	// Verbose, when true, logs the JSON body of every outbound Chat
+	// request (the request body holds the "model" field but no API key, which
+	// lives in the Authorization header).
+	Verbose bool
 }
 
-// New builds a client from the config-level settings.
-func New(baseURL, apiKey, model string, temp float64, maxTokens int, schemaStyle string) *Client {
+// New builds a client from the config-level settings. verbose controls whether
+// the JSON body of each outbound Chat request is written to the standard logger.
+func New(baseURL, apiKey, model string, temp float64, maxTokens int, schemaStyle string, verbose bool) *Client {
 	c := &Client{
 		BaseURL:     baseURL,
 		APIKey:      apiKey,
@@ -106,6 +112,7 @@ func New(baseURL, apiKey, model string, temp float64, maxTokens int, schemaStyle
 		HTTP:        &http.Client{Timeout: 10 * time.Minute},
 		SchemaStyle: schemaStyle,
 		Retries:     2,
+		Verbose:     verbose,
 	}
 	if c.SchemaStyle == "" {
 		c.SchemaStyle = "llamacpp"
@@ -184,6 +191,9 @@ func (c *Client) Chat(ctx context.Context, msgs []Message, opts ChatOptions) (*R
 	body, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("llm: encode request: %w", err)
+	}
+	if c.Verbose {
+		log.Printf("llm request body: %s", string(body))
 	}
 
 	var lastErr error
