@@ -72,7 +72,7 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		mockCritic := mock.New(1)
 		primary, critic = mockPrimary, mockCritic
 	} else {
-		p, c, dm, err := clients(cfg, opts)
+		p, c, dm, err := clients(cfg, opts, promptsReg)
 		if err != nil {
 			return err
 		}
@@ -262,7 +262,7 @@ func fileExists(p string) bool {
 }
 
 // clients builds the primary/critic LLM clients and the decision model.
-func clients(cfg *config.Config, opts Options) (*llm.Client, *llm.Client, decision.Model, error) {
+func clients(cfg *config.Config, opts Options, promptsReg *prompts.Registry) (*llm.Client, *llm.Client, decision.Model, error) {
 	primary := llm.New(cfg.LLM.BaseURL, cfg.LLM.APIKey, cfg.LLM.Model, cfg.LLM.Temperature, cfg.LLM.MaxTokens, cfg.Critic.SchemaStyle, opts.Verbose)
 	critic := llm.New(cfg.Critic.LLM.BaseURL, cfg.Critic.LLM.APIKey, cfg.Critic.LLM.Model, cfg.Critic.LLM.Temperature, cfg.Critic.LLM.MaxTokens, cfg.Critic.SchemaStyle, opts.Verbose)
 
@@ -277,7 +277,7 @@ func clients(cfg *config.Config, opts Options) (*llm.Client, *llm.Client, decisi
 
 	var decisionModel decision.Model
 	if cfg.Critic.Decision == "systemone" {
-		decisionModel = decision.NewSystemone(cfg.Critic.Systemone.BaseURL, cfg.Critic.Systemone.Model, cfg.Critic.Systemone.Path, cfg.Critic.Systemone.APIKey, cfg.Critic.Systemone.Threshold, nil, opts.Verbose)
+		decisionModel = decision.NewSystemone(cfg.Critic.Systemone.BaseURL, cfg.Critic.Systemone.Model, cfg.Critic.Systemone.Path, cfg.Critic.Systemone.APIKey, cfg.Critic.Systemone.Threshold, promptsReg, nil, opts.Verbose)
 	}
 	return primary, critic, decisionModel, nil
 }

@@ -19,14 +19,17 @@ import (
 // Names of the prompts the pipeline uses. Keep this list stable — config files
 // and docs refer to these names.
 const (
-	ResearchSystem = "research.system"
-	ResearchUser   = "research.user"
-	SummarizeSystem = "summarize.system"
-	SummarizeUser   = "summarize.user"
-	ScriptSystem = "script.system"
-	ScriptUser   = "script.user"
-	CriticSystem = "critic.system"
-	CriticUser   = "critic.user"
+	ResearchSystem        = "research.system"
+	ResearchUser          = "research.user"
+	SummarizeSystem       = "summarize.system"
+	SummarizeUser         = "summarize.user"
+	ScriptSystem          = "script.system"
+	ScriptUser            = "script.user"
+	CriticSystem          = "critic.system"
+	CriticUser            = "critic.user"
+	DecisionInstructions  = "decision.instructions"
+	DecisionCriteriaTrue  = "decision.criteria.true"
+	DecisionCriteriaFalse = "decision.criteria.false"
 )
 
 var defaults = map[string]string{
@@ -138,6 +141,22 @@ Draft script:
 {{.Script}}
 
 Score the script per the system prompt.`,
+
+	DecisionInstructions: `You are judging whether a draft podcast script is ready to be recorded as-is.
+
+Evaluate the draft against EVERY one of these criteria (each from 0.0 to 1.0):
+- topic_fit (weight 0.25): how well the script addresses the user's topic
+- accuracy (weight 0.30): grounded in the brief and the provided documents; penalize invented or unsupported facts
+- coverage (weight 0.20): does it cover the key findings, not just one aspect
+- length (weight 0.15): 15-20 minutes at the given words-per-minute; penalize badly over or under
+- engagement (weight 0.10): would a listener follow and stay with it
+
+The overall score is the weighted average of the five (fit 0.25, accuracy 0.3, coverage 0.2, length 0.15, engagement 0.1).
+Answer true only when the overall score is >= {{.PassThreshold}} AND accuracy is high.`,
+
+	DecisionCriteriaTrue: `The draft passes all five criteria — topic_fit, accuracy, coverage, length and engagement — with an overall weighted score >= {{.PassThreshold}} and accuracy high; it is ready to be recorded as-is.`,
+
+	DecisionCriteriaFalse: `The draft fails one or more criteria — weak topic fit, invented or unsupported facts, weak coverage of the key findings, off-target length, or low engagement — or its overall weighted score is below {{.PassThreshold}}; it is not ready to be recorded.`,
 }
 
 // Registry renders the centralized prompts.
@@ -196,7 +215,7 @@ func New(overrides map[string]string, files map[string]string) (*Registry, error
 // Names is the list of known prompt names (stable order).
 func (r *Registry) Names() []string {
 	names := make([]string, 0, len(r.tmpl))
-	for _, n := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptSystem, ScriptUser, CriticSystem, CriticUser} {
+	for _, n := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptSystem, ScriptUser, CriticSystem, CriticUser, DecisionInstructions, DecisionCriteriaTrue, DecisionCriteriaFalse} {
 		names = append(names, n)
 	}
 	return names

@@ -5,7 +5,17 @@ import (
 	"testing"
 
 	"github.com/gabe-l-hart/podcasts/internal/config"
+	"github.com/gabe-l-hart/podcasts/internal/prompts"
 )
+
+func testRegistry(t *testing.T) *prompts.Registry {
+	t.Helper()
+	r, err := prompts.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
 
 func TestClientsSystemoneMode(t *testing.T) {
 	cfg := config.Default()
@@ -17,7 +27,7 @@ func TestClientsSystemoneMode(t *testing.T) {
 	cfg.Critic.Systemone.BaseURL = "http://y/v1"
 	cfg.Critic.Systemone.Path = "/v1/systemone"
 
-	primary, critic, decisionModel, err := clients(cfg, Options{})
+	primary, critic, decisionModel, err := clients(cfg, Options{}, testRegistry(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +46,7 @@ func TestClientsLLMMode(t *testing.T) {
 	cfg.Critic.LLM.BaseURL = "http://x/v1"
 	cfg.Critic.LLM.Model = "mc"
 	cfg.Critic.Decision = "llm"
-	_, _, decisionModel, err := clients(cfg, Options{})
+	_, _, decisionModel, err := clients(cfg, Options{}, testRegistry(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +67,7 @@ func TestClientsGrammar(t *testing.T) {
 	cfg.Critic.LLM.BaseURL = "http://x/v1"
 	cfg.Critic.LLM.Model = "mc"
 	cfg.Critic.Grammar = grammar
-	_, critic, _, err := clients(cfg, Options{})
+	_, critic, _, err := clients(cfg, Options{}, testRegistry(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/gabe-l-hart/podcasts/internal/prompts"
 )
 
 // Input is the payload the decision model evaluates.
@@ -42,6 +44,9 @@ type Systemone struct {
 	Model     string
 	Threshold float64 // noul probability needed to pass (default 0.5)
 	HTTP      *http.Client
+	// Prompts supplies the decision question (instructions and criteria);
+	// all of it lives in the centralized prompts registry. Required.
+	Prompts *prompts.Registry
 	// Verbose, when true, logs the JSON body of every outbound decision
 	// request. The body contains the "model" field but no Authorization header,
 	// so no secrets are emitted.
@@ -72,8 +77,9 @@ type systemoneResponse struct {
 
 // NewSystemone builds the adapter with sane defaults. verbose controls whether
 // the JSON body of each outbound Decide request is written to the standard
-// logger (it carries the "model" field but no Authorization header).
-func NewSystemone(baseURL, model, path, apiKey string, threshold float64, httpClient *http.Client, verbose bool) *Systemone {
+// logger (it carries the "model" field but no Authorization header). registry
+// supplies the decision prompts (instructions and criteria); it must not be nil.
+func NewSystemone(baseURL, model, path, apiKey string, threshold float64, registry *prompts.Registry, httpClient *http.Client, verbose bool) *Systemone {
 	if path == "" {
 		path = "/v1/systemone"
 	}
@@ -83,7 +89,7 @@ func NewSystemone(baseURL, model, path, apiKey string, threshold float64, httpCl
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 2 * time.Minute}
 	}
-	return &Systemone{BaseURL: baseURL, Model: model, Path: path, APIKey: apiKey, Threshold: threshold, HTTP: httpClient, Verbose: verbose}
+	return &Systemone{BaseURL: baseURL, Model: model, Path: path, APIKey: apiKey, Threshold: threshold, Prompts: registry, HTTP: httpClient, Verbose: verbose}
 }
 
 // Decide posts the state to the decision endpoint.
@@ -102,16 +108,33 @@ func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
 		state = state[:4000] + " ... [truncated]"
 	}
 
+	if s.Prompts == nil {
+		return nil, fmt.Errorf("systemone: prompts registry is required")
+	}
+	promptData := map[string]any{"PassThreshold": s.Threshold}
+	instructions, err := s.Prompts.Render(prompts.DecisionInstructions, promptData)
+	if err != nil {
+		return nil, fmt.Errorf("systemone: %w", err)
+	}
+	criteriaTrue, err := s.Prompts.Render(prompts.DecisionCriteriaTrue, promptData)
+	if err != nil {
+		return nil, fmt.Errorf("systemone: %w", err)
+	}
+	criteriaFalse, err := s.Prompts.Render(prompts.DecisionCriteriaFalse, promptData)
+	if err != nil {
+		return nil, fmt.Errorf("systemone: %w", err)
+	}
+
 	reqBody := systemoneRequest{
 		Model: s.Model,
 		State: state,
 		Questions: map[string]questionSpec{
 			"pass": {
 				Type:         "noul",
-				Instructions: "Is this draft podcast script a good fit for the user's topic and ready to be recorded as-is?",
+				Instructions: instructions,
 				Criteria: map[string]any{
-					"false": "the script does not fit the topic, is weak or not ready to record",
-					"true":  "the script is a good fit for the topic and ready to record",
+					"false": criteriaFalse,
+					"true":  criteriaTrue,
 				},
 			},
 		},
