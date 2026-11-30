@@ -20,6 +20,7 @@ Known prompt names:
 - summarize.system, summarize.user
 - script.system, script.user
 - critic.system, critic.user
+- decision.instructions, decision.criteria.true, decision.criteria.false
 
 Template variables are Go `text/template` data maps; see `internal/prompts/prompts.go`
 for the exact keys each prompt expects.
