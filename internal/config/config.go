@@ -45,7 +45,7 @@ type SystemoneConfig struct {
 	Model     string  `yaml:"model" json:"model"`         // e.g. "my-decision-model"
 	Path      string  `yaml:"path" json:"path"`           // default "/v1/systemone"
 	APIKey    string  `yaml:"api_key" json:"api_key"`     // optional
-	Threshold float64 `yaml:"threshold" json:"threshold"` // default 0.5; noul probability needed for "pass"
+	Threshold float64 `yaml:"threshold" json:"threshold"` // default 0.5; weighted score needed for "pass"
 }
 
 // TTSConfig points the synth client at any OpenAI-compatible /v1/audio/speech endpoint.
@@ -79,6 +79,10 @@ type PipelineConfig struct {
 	PassThreshold    float64 `yaml:"pass_threshold" json:"pass_threshold"`         // default 0.8, for the llm decision path
 	MaxResearchSteps int     `yaml:"max_research_steps" json:"max_research_steps"` // default 8
 	TimeBudget       string  `yaml:"time_budget" json:"time_budget"`               // e.g. "10m", default 10m
+	// MinWords is the minimum script word count for PASS. 0 derives it from the
+	// target word budget (target_minutes * words_per_minute); negative disables
+	// the gate entirely.
+	MinWords int `yaml:"min_words" json:"min_words"`
 }
 
 // PathsConfig configures output and cache locations.
@@ -111,7 +115,7 @@ var envVarRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // Default returns a Config with the default values for every field.
 func Default() *Config {
 	return &Config{
-		LLM: LLMConfig{Temperature: 0.7, MaxTokens: 4096},
+		LLM: LLMConfig{Temperature: 0.7, MaxTokens: 8192},
 		Critic: CriticConfig{
 			LLM:         LLMConfig{Temperature: 0.2, MaxTokens: 2048},
 			Decision:    "llm",
@@ -202,7 +206,7 @@ func (c *Config) normalize() {
 		c.Search.MaxResults = 8
 	}
 	if c.LLM.MaxTokens == 0 {
-		c.LLM.MaxTokens = 4096
+		c.LLM.MaxTokens = 8192
 	}
 	if c.Critic.LLM.MaxTokens == 0 {
 		c.Critic.LLM.MaxTokens = 2048

@@ -72,9 +72,14 @@ export LLM_API_KEY=...
 7. **Decision** — `decision: "llm"` (default): the pass/fail verdict comes from
    the constrained critique. Or `decision: "systemone"`: the critic produces the
    full evaluation, then the verdict comes from a TypeSafe Jev / llama.cpp
-   `/v1/systemone` call (`noul` probability ≥ threshold).
+   `/v1/systemone` call — each criterion is judged independently as a 0-1
+   score, the deterministic weighted average is computed in Go, and an optional
+   programmatic check runs on top.
 8. **Loop** — steps 4–7 repeat until the verdict is PASS or the iteration cap
-   is hit; issues are fed back into the next write.
+   is hit; issues are fed back into the next write. A PASS is not enough on its
+   own: the loop also enforces a deterministic minimum length
+   (`pipeline.min_words`, default = the target word budget), so a short script
+   is rejected and the deficit is fed back to the writer — both decision paths.
 9. **Render** — script segments are chunked (≤4096 chars) and synthesized via
    `/v1/audio/speech` (cloud or local llama.cpp); the chunks are concatenated
    into one WAV.

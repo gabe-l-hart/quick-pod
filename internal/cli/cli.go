@@ -231,6 +231,7 @@ func loadConfig(opts Options) (*config.Config, error) {
 		cfg.Sources.Arxiv = false
 		cfg.Search.Provider = "none"
 		cfg.Pipeline.MaxIterations = 3
+		cfg.Pipeline.MinWords = -1 // mock scripts are ~55 words; length gate is meaningless here
 		return cfg, nil
 	}
 	path := opts.ConfigPath

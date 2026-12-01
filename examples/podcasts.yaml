@@ -26,7 +26,7 @@ critic:
     base_url: "http://127.0.0.1:8081/v1"   # llama.cpp server serving an OpenJev-compatible decision model
     path: "/v1/systemone"
     api_key: "${SYSTEMONE_API_KEY}"        # optional
-    threshold: 0.5                         # noul probability needed for "pass"
+    threshold: 0.5                         # weighted score needed for "pass"
   # grammar: ""                            # optional path to a GBNF file (llama.cpp only)
   # schema_style: "llamacpp"               # "llamacpp" | "openai" (controls structured-output request shape)
 
@@ -55,6 +55,7 @@ sources:
 pipeline:
   max_iterations: 4                        # research+write+critique loops
   target_minutes: 17                       # 15..20
+  min_words: 0                             # optional minimum script word count for PASS; 0 = target budget (target_minutes * wpm), negative disables
   words_per_minute: 150
   pass_threshold: 0.8                      # critique score needed to pass (llm decision path)
   max_research_steps: 8                    # tool-call cap per research pass
@@ -69,6 +70,6 @@ paths:
 # Override any baked-in prompt. Priority: inline > file > default.
 # prompts:
 #   overrides:
-#     script.system: "You are a podcast writer."
+#     script.segment.system: "You are a podcast writer."
 #   files:
 #     critic.system: "prompts/critic.system.txt"

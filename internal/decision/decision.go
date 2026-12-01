@@ -1,6 +1,11 @@
 // Package decision implements the critic's pass/fail verdict through either
 // the prompting+constrained-decoding path (built in the pipeline) or a
 // TypeSafe Jev / llama.cpp /v1/systemone decision model endpoint.
+//
+// The systemone path judges each criterion of the pass/fail scheme
+// independently as a 0-1 score (one score question per criterion, sharing a
+// single state so the state is a cache hit across questions), then applies
+// the deterministic weighted average and any programmatic checks in Go.
 package decision
 
 import (
@@ -21,19 +26,60 @@ type Input struct {
 	Topic           string
 	ScriptSummary   string
 	CritiqueSummary string // compact JSON/text summary of the full critique
+	WordCount       int    // total words in the draft script (for programmatic checks)
 }
 
 // Result is the decision verdict.
 type Result struct {
-	Pass   bool    `json:"pass"`
-	Source string  `json:"source"` // "llm" | "systemone"
-	Score  float64 `json:"score"`
-	Reason string  `json:"reason"`
+	Pass   bool               `json:"pass"`
+	Source string             `json:"source"` // "llm" | "systemone"
+	Score  float64            `json:"score"`  // weighted overall score
+	Reason string             `json:"reason"`
+	Scores map[string]float64 `json:"scores"` // per-criterion score, 0..1
 }
 
 // Model is the decision interface (systemone + future providers).
 type Model interface {
 	Decide(ctx context.Context, in Input) (*Result, error)
+}
+
+// Criterion is one independently-scored dimension of the pass/fail scheme.
+type Criterion struct {
+	Name       string  // question name, e.g. "topic_fit"
+	Weight     float64 // weight in the deterministic overall score
+	PromptName string  // prompts registry name of the per-criterion question
+}
+
+// DefaultCriteria returns the built-in judging scheme: five criteria with the
+// same deterministic weights used by the llm-backed judge.
+func DefaultCriteria() []Criterion {
+	return []Criterion{
+		{Name: "topic_fit", Weight: 0.25, PromptName: prompts.DecisionTopicFit},
+		{Name: "accuracy", Weight: 0.30, PromptName: prompts.DecisionAccuracy},
+		{Name: "coverage", Weight: 0.20, PromptName: prompts.DecisionCoverage},
+		{Name: "length", Weight: 0.15, PromptName: prompts.DecisionLength},
+		{Name: "engagement", Weight: 0.10, PromptName: prompts.DecisionEngagement},
+	}
+}
+
+// ScoreLevels is the rubric for every criterion score question; each level's
+// position is its score (0 and 1), so the expected score is a 0-1 value.
+var ScoreLevels = []string{"fails", "fully meets"}
+
+// Check is a programmatic gate evaluated against the input. It returns
+// whether the check passed and, on failure, a short reason describing why.
+// A failing check fails the decision regardless of the model scores.
+type Check func(in Input) (bool, string)
+
+// MinWordsCheck returns a Check that requires the script to be at least n
+// words long.
+func MinWordsCheck(n int) Check {
+	return func(in Input) (bool, string) {
+		if in.WordCount < n {
+			return false, fmt.Sprintf("script is %d words (< minimum %d)", in.WordCount, n)
+		}
+		return true, ""
+	}
 }
 
 // Systemone is a TypeSafe Jev / llama.cpp /v1/systemone client.
@@ -42,11 +88,18 @@ type Systemone struct {
 	Path      string // default "/v1/systemone"
 	APIKey    string
 	Model     string
-	Threshold float64 // noul probability needed to pass (default 0.5)
+	Threshold float64 // weighted score needed to pass (default 0.5)
 	HTTP      *http.Client
-	// Prompts supplies the decision question (instructions and criteria);
-	// all of it lives in the centralized prompts registry. Required.
+	// Prompts supplies the per-criterion question instructions; all of it
+	// lives in the centralized prompts registry. Required.
 	Prompts *prompts.Registry
+	// Criteria is the multi-criteria weighting scheme. Defaults to
+	// DefaultCriteria(). Weights are deterministic — they are not part of the
+	// prompt.
+	Criteria []Criterion
+	// Checks are programmatic gates evaluated in Go; every check must pass
+	// for the decision to be a pass. Optional.
+	Checks []Check
 	// Verbose, when true, logs the JSON body of every outbound decision
 	// request. The body contains the "model" field but no Authorization header,
 	// so no secrets are emitted.
@@ -60,9 +113,9 @@ type systemoneRequest struct {
 }
 
 type questionSpec struct {
-	Type         string         `json:"type"`
-	Instructions string         `json:"instructions"`
-	Criteria     map[string]any `json:"criteria,omitempty"`
+	Type         string `json:"type"`
+	Instructions string `json:"instructions"`
+	Criteria     any    `json:"criteria,omitempty"`
 }
 
 type systemoneResponse struct {
@@ -78,7 +131,7 @@ type systemoneResponse struct {
 // NewSystemone builds the adapter with sane defaults. verbose controls whether
 // the JSON body of each outbound Decide request is written to the standard
 // logger (it carries the "model" field but no Authorization header). registry
-// supplies the decision prompts (instructions and criteria); it must not be nil.
+// supplies the per-criterion decision prompts; it must not be nil.
 func NewSystemone(baseURL, model, path, apiKey string, threshold float64, registry *prompts.Registry, httpClient *http.Client, verbose bool) *Systemone {
 	if path == "" {
 		path = "/v1/systemone"
@@ -89,13 +142,19 @@ func NewSystemone(baseURL, model, path, apiKey string, threshold float64, regist
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 2 * time.Minute}
 	}
-	return &Systemone{BaseURL: baseURL, Model: model, Path: path, APIKey: apiKey, Threshold: threshold, Prompts: registry, HTTP: httpClient, Verbose: verbose}
+	return &Systemone{BaseURL: baseURL, Model: model, Path: path, APIKey: apiKey, Threshold: threshold, Prompts: registry, Criteria: DefaultCriteria(), HTTP: httpClient, Verbose: verbose}
 }
 
 // Decide posts the state to the decision endpoint.
 func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
 	if s.BaseURL == "" {
 		return nil, fmt.Errorf("systemone: base_url is empty")
+	}
+	if s.Prompts == nil {
+		return nil, fmt.Errorf("systemone: prompts registry is required")
+	}
+	if len(s.Criteria) == 0 {
+		return nil, fmt.Errorf("systemone: no criteria configured")
 	}
 	state := in.Topic
 	if in.CritiqueSummary != "" {
@@ -108,36 +167,26 @@ func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
 		state = state[:4000] + " ... [truncated]"
 	}
 
-	if s.Prompts == nil {
-		return nil, fmt.Errorf("systemone: prompts registry is required")
-	}
-	promptData := map[string]any{"PassThreshold": s.Threshold}
-	instructions, err := s.Prompts.Render(prompts.DecisionInstructions, promptData)
-	if err != nil {
-		return nil, fmt.Errorf("systemone: %w", err)
-	}
-	criteriaTrue, err := s.Prompts.Render(prompts.DecisionCriteriaTrue, promptData)
-	if err != nil {
-		return nil, fmt.Errorf("systemone: %w", err)
-	}
-	criteriaFalse, err := s.Prompts.Render(prompts.DecisionCriteriaFalse, promptData)
-	if err != nil {
-		return nil, fmt.Errorf("systemone: %w", err)
+	// One question per criterion, all sharing the same state. The state
+	// expands at the beginning of the prompt, so every question hits the
+	// same prefix cache (Granite Switch and most open decision models).
+	questions := make(map[string]questionSpec, len(s.Criteria))
+	for _, c := range s.Criteria {
+		instructions, err := s.Prompts.Render(c.PromptName, nil)
+		if err != nil {
+			return nil, fmt.Errorf("systemone: %w", err)
+		}
+		questions[c.Name] = questionSpec{
+			Type:         "score",
+			Instructions: instructions,
+			Criteria:     ScoreLevels,
+		}
 	}
 
 	reqBody := systemoneRequest{
-		Model: s.Model,
-		State: state,
-		Questions: map[string]questionSpec{
-			"pass": {
-				Type:         "noul",
-				Instructions: instructions,
-				Criteria: map[string]any{
-					"false": criteriaFalse,
-					"true":  criteriaTrue,
-				},
-			},
-		},
+		Model:     s.Model,
+		State:     state,
+		Questions: questions,
 	}
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
@@ -172,16 +221,54 @@ func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("systemone: parse response: %w (body: %s)", err, truncate(string(raw), 200))
 	}
-	q, ok := parsed.Answers["pass"]
-	if !ok {
-		return nil, fmt.Errorf("systemone: no answer for question \"pass\" (body: %s)", truncate(string(raw), 200))
+
+	// Apply the deterministic weighting in Go. The model never sees the
+	// weights or the threshold.
+	scores := make(map[string]float64, len(s.Criteria))
+	var weighted, weights float64
+	for _, c := range s.Criteria {
+		q, ok := parsed.Answers[c.Name]
+		if !ok {
+			return nil, fmt.Errorf("systemone: no answer for question %q (body: %s)", c.Name, truncate(string(raw), 200))
+		}
+		if q.Type != "score" {
+			return nil, fmt.Errorf("systemone: unexpected answer type %q for question %q (want \"score\")", q.Type, c.Name)
+		}
+		score := q.Score
+		if score < 0 {
+			score = 0
+		}
+		if score > 1 {
+			score = 1
+		}
+		scores[c.Name] = score
+		weighted += c.Weight * score
+		weights += c.Weight
 	}
-	pass := q.Noul >= s.Threshold
+	if weights == 0 {
+		return nil, fmt.Errorf("systemone: criteria weights sum to zero")
+	}
+	ws := weighted / weights
+
+	// Programmatic checks: a failing check fails the decision outright.
+	var checkFailures []string
+	for _, check := range s.Checks {
+		if ok, reason := check(in); !ok {
+			checkFailures = append(checkFailures, reason)
+		}
+	}
+	pass := ws >= s.Threshold && len(checkFailures) == 0
+
+	reason := fmt.Sprintf("weighted=%.3f (threshold=%.2f)", ws, s.Threshold)
+	if len(checkFailures) > 0 {
+		reason += "; check failed: " + strings.Join(checkFailures, "; ")
+	}
 	return &Result{
 		Pass:   pass,
 		Source: "systemone",
-		Score:  q.Noul,
-		Reason: fmt.Sprintf("noul=%.3f (threshold=%.2f)", q.Noul, s.Threshold),
+		Score:  ws,
+		Reason: reason,
+		Scores: scores,
 	}, nil
 }
 

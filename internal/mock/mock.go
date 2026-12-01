@@ -60,19 +60,34 @@ func (c *Client) Chat(ctx context.Context, msgs []llm.Message, opts llm.ChatOpti
 		return &llm.Response{Content: "Mock summary"}, nil
 	}
 
-	// Writer: return a valid JSON script
-	if strings.Contains(system, "podcast writer") {
-		script := map[string]any{
-			"title":   "Mock Episode",
-			"summary": "A mock episode used to exercise the pipeline.",
-			"segments": []map[string]any{
-				{"kind": "intro", "title": "Intro", "text": "Welcome to this mock episode, where today we explore the topic.", "approx_sec": 12},
-				{"kind": "body", "title": "Body", "text": "The first finding shows that the subject is rich and worth a long listen. We should dig in, look at the second finding, and make sure the listener leaves with something concrete to think about.", "approx_sec": 90},
-				{"kind": "synthesis", "title": "Synthesis", "text": "Pulling it together, the topic rewards curiosity and careful listening.", "approx_sec": 30},
-				{"kind": "outro", "title": "Outro", "text": "Thanks for listening. See you next time.", "approx_sec": 10},
-			},
+	// Episode meta: title + one-sentence summary
+	if strings.Contains(system, "Write the title and a one-sentence") {
+		b, _ := json.Marshal(map[string]any{"title": "Mock Episode", "summary": "A mock episode used to exercise the pipeline."})
+		return &llm.Response{Content: string(b)}, nil
+	}
+
+	// Writer (per-segment): return one segment for the requested kind
+	if strings.Contains(system, "Write ONE segment") {
+		kind := "body"
+		for _, m := range msgs {
+			if m.Role == "user" {
+				if s, ok := m.Content.(string); ok {
+					if i := strings.Index(s, "Segment to write: "); i >= 0 {
+						rest := s[i+len("Segment to write: "):]
+						if j := strings.Index(rest, " "); j >= 0 {
+							kind = rest[:j]
+						} else {
+							kind = rest
+						}
+					}
+				}
+			}
 		}
-		b, _ := json.Marshal(script)
+		b, _ := json.Marshal(map[string]any{
+			"kind":  kind,
+			"title": strings.Title(kind),
+			"text":  "Welcome to this mock episode, where today we explore the topic thoroughly and look at why it matters for the listener.",
+		})
 		return &llm.Response{Content: string(b)}, nil
 	}
 
