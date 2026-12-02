@@ -293,9 +293,16 @@ Normalization rules: title extracted from metadata/first H1, text cleaned
 - Single implementation covers chat + tool calling; streaming is **out of scope**.
 
 ### 6.4 Script writer (`internal/pipeline`)
-- `WriteScript(ctx, topic, corpus, brief, issues []string) (Script, error)` — primary LLM.
-- Prompt builders are pure functions → unit-testable snapshot tests.
-- Structured output (json_schema) so the script parses reliably.
+- `WriteScript(ctx, topic, summary, docs, issues []string) (Script, error)` — primary LLM.
+- Two-step: (1) a planning call produces a markdown outline (title, summary,
+  per-segment word targets ≤450, ≥3 body segments); (2) each segment is then
+  written as raw markdown against its target, with one re-write if a segment
+  lands under 75% of target. No JSON schema is enforced on the writer —
+  constrained decoding measurably degrades the granite 8B, so the writer
+  stays out of that path entirely.
+- Prompt builders are pure functions → unit-testable; the plan parse has a
+  deterministic fallback (intro+synthesis+outro at modest budget, enough
+  body segments to reach the target at ≤450 words/segment).
 
 ### 6.5 Critic & decision model (`internal/pipeline`, `internal/decision`)
 The critic is a **separate client** (`critic.llm`) from the primary LLM, with

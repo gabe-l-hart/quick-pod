@@ -18,7 +18,7 @@ Known prompt names:
 
 - research.system, research.user
 - summarize.system, summarize.user
-- script.segment.system, script.segment.user, script.meta.system, script.meta.user
+- script.plan.system, script.plan.user, script.segment.system, script.segment.user
 - critic.system, critic.user
 - decision.topic_fit, decision.accuracy, decision.coverage, decision.length, decision.engagement
 

@@ -71,5 +71,6 @@ paths:
 # prompts:
 #   overrides:
 #     script.segment.system: "You are a podcast writer."
+#     script.plan.system: "You are a podcast producer."
 #   files:
 #     critic.system: "prompts/critic.system.txt"

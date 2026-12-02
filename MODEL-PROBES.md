@@ -237,6 +237,311 @@ the per-segment split and the gate remain valid; if not, consider
 `pipeline.min_words` (e.g. `2550` or `-1` to disable) in `podcasts.yaml` —
 the gate is an explicit knob, not a hidden default.
 
+
+## Experiment 5 — story-topic probes: constrained decoding vs. markdown
+
+Topic used throughout: **The Night the Lighthouse Keeper Fell Asleep** — a story
+podcast, no facts or research required (per reviewer feedback: earlier probes
+required the model to write long content without enough context, so the right
+behavior was refusing to hallucinate).
+
+### (a) title field removed — strict schema, one-shot
+
+Strict JSON schema with `title` removed from the segment object
+(`{kind, text}` only). Same story topic, same one-shot shape:
+
+```bash
+curl -s -m 550 http://100.64.0.1:9797/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{ "model": "ibm-granite/granite-switch-4.1-8b-GGUF:Q4_K_M",
+        "messages": [ {"role":"system","content":"You are a podcast writer. ..."},
+                      {"role":"user","content":"Topic: The Night the Lighthouse Keeper Fell Asleep. ... Duration target: about 15 minutes."} ],
+        "max_tokens": 16384, "temperature": 0.7,
+        "response_format": {"type":"json_schema","json_schema":{"name":"Episode","schema":{"type":"object","properties":{"summary":{"type":"string"},"segments":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","enum":["intro","body","synthesis","outro"]},"text":{"type":"string"}},"required":["kind","text"]}}}},"required":["summary","segments"]}}}}'
+```
+
+**Observed:** `finish=stop`, 412 segment words (vs. 249 baseline with the title kept).
+
+### (b) no constrained decoding — markdown output, one-shot
+
+No `response_format`. Markdown instructions: `# title`, `## Intro / ## Body 1..N / ## Synthesis / ## Outro`, spoken text under each heading.
+
+**Observed:** `finish=stop`, **532 words** (6 segments, ~89 words/segment).
+
+### (c) inflated requested length — markdown, `~4000 words` target
+
+Same markdown shape, target ~27 minutes (~4000 words), "write as many words as you can":
+
+**Observed:** `finish=stop`, **871 words** (about half the requested length).
+The response ended with "(End of episode.)" — the model self-terminated rather
+than continuing, even at an inflated target.
+
+### (a) per-segment — strict schema, no title, ~400-word target
+
+```bash
+curl -s ... -d '{"model":"ibm-granite/granite-switch-4.1-8b-GGUF:Q4_K_M",
+  "messages":[{"role":"system","content":"You are a podcast writer. Write ONE segment ... Your output MUST be a JSON object ... with: kind, text."},
+              {"role":"user","content":"Topic: The Night the Lighthouse Keeper Fell Asleep ... Segment to write: body (2 of 4). Target: ~400 words of spoken text."}],
+  "max_tokens":4096,"temperature":0.7,
+  "response_format":{"type":"json_schema","json_schema":{"name":"Segment","schema":{"type":"object","properties":{"kind":{"type":"string","enum":["intro","body","synthesis","outro"]},"text":{"type":"string"}},"required":["kind","text"]}}}}'
+```
+
+**Observed:** `finish=stop`, **310 text words** (78% of the ~400 target).
+
+### (b) per-segment — markdown, no schema, ~400-word target
+
+Same prompt but plain text, no `response_format`:
+
+**Observed:** `finish=stop`, **398 words** (99.5% of the target).
+
+### (b) per-segment — markdown, no schema, ~600-word target
+
+Same shape, target ~600 words:
+
+**Observed:** `finish=stop`, **663 words** (~111% of the target).
+
+### Summary table
+
+| probe | format | target | words | finish |
+|---|---|---|---|---|
+| baseline one-shot | strict JSON | ~2550 | 249 | stop |
+| (a) one-shot, no title | strict JSON | ~2550 | 412 | stop |
+| (b) one-shot | markdown | ~2550 | 532 | stop |
+| (c) one-shot, inflated (~4000) | markdown | ~4000 | 871 | stop |
+| (a) per-segment | strict JSON, no title | ~400 | 310 | stop |
+| (b) per-segment | markdown | ~400 | 398 | stop |
+| (b) per-segment | markdown | ~600 | 663 | stop |
+
+**Findings:**
+
+1. Constrained decoding (strict `json_schema`) is a real handicap for this
+   model. One-shot, removing the title field gains ~65%; per-segment, markdown
+   gains ~28% in one call and reaches ~100–110% of the target (strict reached
+   only ~78%).
+2. Inflating the requested length does not unlock more output beyond ~870
+   words in a single call — the model self-terminates regardless. Stamina,
+   not the token budget.
+3. The meta/summary field is where the model writes relative more, while
+   segment text is thin — in the raw strict-schema baseline, the summary ran
+   36 words while the smallest segment texts ran 28–47, and titles were only
+   3–4 words. Removing the title field was still the single biggest
+   strict-schema win.
+4. If the pipeline keeps the per-segment writer, dropping `response_format`
+   (and the `title` field) and letting the writer parse plain markdown
+   segments is the concrete change this evidence points to.
+
+
+## Experiment 6 — realistic probe: real grounding from the IBM Z run
+
+This probe uses the REAL research output from the last `ibm-z-mainframe`
+run (`out/ibm-z-mainframe/research.md`). To reconstruct exactly what the
+writer receives, the actual summarize step was re-run on the raw brief
+(the raw brief includes an irrelevant arXiv single-photon LiDAR paper as
+source [7] — the summarizer condensed it away). The real summary, ~180
+words, is what the writer sees in a real run:
+
+> IBM Z mainframe servers, particularly the z16 launched in 2022 with the
+> Telum processor, deliver secure, reliable, and high-performance transaction
+> processing essential for modern digital transformation. The z/OS operating
+> system, known for its scalability and security, underpins mission-critical
+> workloads, supporting continuous availability for decades-old applications.
+> The architecture incorporates enhancements like capacity-on-demand and
+> hybrid-cloud connectivity, positioning IBM Z as a cornerstone for industries
+> such as finance and government. A notable podcast moment could feature the
+> z16's Telum processor integrating AI capabilities for real-time transaction
+> analysis, a deep dive into z/OS's role in mission-critical operations, a
+> case study of a financial institution's migration to IBM Z for improved
+> throughput and security, and insights from an IBM architect on the benefits
+> of capacity-on-demand for scalable computing resources. [1][2]
+
+Real grounding does NOT unlock more output — the per-call stamina limit
+still binds:
+
+| probe | format | target | words |
+|---|---|---|---|
+| per-segment | markdown | ~460 | 383 (83%) |
+| per-segment | markdown | ~600 | 495 (82%) |
+| one-shot | markdown | ~2550 | ~480 spoken (19%) |
+| one-shot (story topic, earlier) | markdown | ~2550 | 532 |
+
+**Control (same probe, NO grounding — brief replaced by "none provided"):**
+per-segment markdown produced **367 words** — essentially the same length,
+but with hallucinated features ("LinuxONE", "Cryptographic Coprocessor",
+"Secure Service Container", GDPR/HIPAA compliance) that are NOT in the
+brief. Real grounding buys **quality**, not length.
+
+**Implication for the writer:** real grounding alone cannot make this
+8B model hit ~2550 words in a single call — per-call stamina (~380–500
+words) is the binding constraint. The per-segment markdown shape is
+therefore required, and the plan should reach the gate with MORE segments
+(e.g. 5–6 body segments at ~420-word targets ≈ 2100 + intro/synth/outro
+≈ 2600 total) rather than 4 larger ones. A plain-markdown segment writer
+(no `response_format`, no `title` field, no JSON parsing) is the single
+biggest lever this data supports.
+
+**Research-pipeline bug worth flagging:** the raw `research.md` lists an
+irrelevant arXiv paper (Single-photon LiDAR, 2103.05860) as source [7] —
+the trusted-arXiv source pulled a paper that matches nothing about IBM Z.
+The summarizer condensed it away in this particular run, but the raw
+brief is wrong; the research agent's trusted-source handling should be
+looked at.
+
+
+## Experiment 7 — full raw research vs. the ~180-word summary
+
+Hypothesis (reviewer): the writer receives only ~180 words of summary, so
+that may be capping the depth of the script. Test: give the writer the
+FULL raw `research.md` (~30KB) instead of the summary — the model supports
+128k context, so the brief is nowhere near the context limit.
+
+### Per-segment, markdown, IBM Z topic, ~460-word target
+
+| grounding | words |
+|---|---|
+| ~180-word summary (real run) | 383 |
+| cleaned brief (~2.1KB, IBM Z sections only, no arXiv junk) | 407 |
+| FULL raw `research.md` as-is (~30KB, incl. the irrelevant arXiv paper) | 375 |
+
+### One-shot, markdown, ~2550-word target
+
+| grounding | spoken words |
+|---|---|
+| ~180-word summary | ~480 |
+| FULL raw `research.md` as-is (~30KB) | ~418 |
+
+### Finding
+
+**More context does NOT unlock more output.** The model produces ~380–480
+spoken words per call regardless of whether the grounding is ~180 words
+(summary), ~2KB (clean section), or ~30KB (full raw, including ~28KB of
+irrelevant arXiv junk). The 8B granite model's per-call output ceiling
+(~400–500 words) is model stamina, not context. The summary is NOT what is
+capping the script length.
+
+Quality note: all three variants produced similar content (same facts used,
+~same depth). Full raw even hallucinated a specific number ("throughput
+increased by over 30%") not present in the brief — more context did not
+mean more faithful output either.
+
+**Conclusion for the writer:** keep the 180-word summary (it is not
+limiting output), and treat the segment-count / format levers as the real
+controls on length. Context is not a lever for this model.
+
+
+## Experiment 8 — separating planning from generation
+
+Two-step writer: (1) a planning call generates a markdown outline with
+per-segment target word lengths; (2) each segment is then written as raw
+markdown individually against its planned target, using the same per-segment
+prompt shape as the earlier probes.
+
+### Step 1 — planning call
+
+Same summary, asked for an outline (title + one line per segment:
+`- Body 1 | title | ~N words`). Result:
+
+```
+- Intro | Setting the Stage for IBM Z | ~100 words
+- Body 1 | The z16 and Telum Processor Revolution | ~800 words
+- Body 2 | Deep Dive into z/OS: Scalability and Security | ~900 words
+- Body 3 | Migration Case Study: Financial Institution's Transition | ~650 words
+- Synthesis | IBM Z's Role in Hybrid Cloud and Future Innovations | ~150 words
+- Outro | The Enduring Legacy of IBM Z | ~50 words
+```
+
+The outline sum is ~2650 — but its per-segment targets (~800–900) are far
+beyond what this model writes per call. Generating against it as-is:
+
+| segment | target | actual |
+|---|---|---|
+| intro | 100 | 141 |
+| body 1 | 800 | 494 |
+| body 2 | 900 | 862 |
+| body 3 | 650 | 521 |
+| synthesis | 150 | 150 |
+| outro | 50 | 102 |
+| **total** | **2650** | **2270** |
+
+### Step 2 — realistic outline (≤450-word segment targets, 5 body segments)
+
+Re-planning with the same model but a hard constraint ("each segment ≤450
+words; 5-6 body segments"):
+
+```
+- Intro | Setting the Stage for IBM Z | ~300 words
+- Body 1 | The z16 and Telum Processor Launch | ~400 words
+- Body 2 | Exploring z/OS: The Heart of IBM Z | ~400 words
+- Body 3 | Migration Case Study: Financial Institution Success | ~400 words
+- Body 4 | Capacity on Demand: IBM Architect Insights | ~400 words
+- Body 5 | Industry Impact: Finance and Government Perspectives | ~400 words
+- Synthesis | IBM Z's Role in Modern Enterprises | ~350 words
+- Outro | The Future of IBM Z and Digital Transformation | ~200 words
+```
+
+Generating each segment as raw markdown against that plan:
+
+| segment | target | actual |
+|---|---|---|
+| intro | 300 | 377 |
+| body 1 | 400 | 492 |
+| body 2 | 400 | 413 |
+| body 3 | 400 | 451 |
+| body 4 | 400 | 312 |
+| body 5 | 400 | 357 |
+| synthesis | 350 | 262 |
+| outro | 200 | 167 |
+| **total** | **2850** | **2831** |
+
+### Findings
+
+- **Planning + generation works:** 2831 words against a 2550 target —
+  past the gate, in one pass, no retries.
+- **The plan must be realistic.** An outline with ~800–900-word body targets
+  produces 62% actual fill (the model cannot reliably exceed ~500 words per
+  call); the realistic outline (≤450-word targets) produces 75–126% per
+  segment. Planning is the mechanism that lets the model stay realistic.
+- **Variance is real:** two 400-word body segments hit 492 and 312 in
+  consecutive calls — keep the per-segment retry on short segments.
+- **Hallucination persists:** the thin brief leaves the case-study gap empty
+  and the model fills it with specific numbers ("30%", "40%") and named
+  architects that are in no source. The plan does not fix grounding.
+- **Harness noise:** in the prior-segments context, the model echoed the
+  `[body] title — text` prefix into its own output. The writer's prior format
+  should be unambiguous and put-and-away (e.g. "Previous sections covered
+  (do not repeat)"), or drop snippets entirely.
+
+
+## Result — implemented
+
+The plan-then-generate shape is now the pipeline's writer (see
+`internal/pipeline/writer.go`): a small **strict-JSON planning call**
+(`script.plan.system` / `script.plan.user`, schema `EpisodePlan`) produces
+the outline (title, summary, segments with kind/title/words), and each
+segment is written as **raw markdown** (`script.segment.system` /
+`script.segment.user`, no `response_format`) against its target, with one
+re-write if a segment lands under 80% of target. The outline plans ~12%
+over the word budget so the writer's ~85% fill rate clears the gate. The old
+JSON-segment meta path (`script.meta.*`) is removed; the meta call folded into
+the planner.
+
+Pipeline runs on this shape (IBM Z mainframe, 2550-word budget):
+
+| run | iterations | words | verdict |
+|---|---|---|---|
+| run-5 (first real run) | 1 | 2551 | PASS |
+| run-6 | 1 | 2866 | PASS |
+
+The deterministic fallback outline still exists (intro+synthesis+outro,
+enough body segments at ≤450 each to clear the budget) and is used whenever
+the planner call or parse fails.
+
+Caveats still open: (1) the critique path (`json_schema`, same granite 8B)
+still occasionally fills per-criterion scores with 0.00s (score still ~0.88);
+(2) research output is variable run-to-run (API-fication vs System/360
+topics) — content quality is dominated by the research agent, not the writer;
+(3) stale iteration artifacts from failed runs are now cleaned by the
+artifacts writer.
+
 ## What this does *not* tell us
 
 - Strict-schema vs loose output is a **format** choice, not a capability

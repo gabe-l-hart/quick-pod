@@ -10,16 +10,18 @@ func TestDefaultsRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptSegmentSystem, ScriptSegmentUser, ScriptMetaSystem, ScriptMetaUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement} {
+	for _, name := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptPlanSystem, ScriptPlanUser, ScriptSegmentSystem, ScriptSegmentUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement} {
 		data := map[string]any{
 			"Topic": "test topic",
 			"Summary": "brief text",
 			"Brief": "brief text",
 			"DocsSummary": "doc summary",
+			"Docs": "doc summary",
 			"TrustedSources": "arxiv.org",
 			"TargetMinutes": 17,
 			"WordBudget": 2550,
 			"WPM": 150,
+			"WordsPerMinute": 150,
 			"PassThreshold": 0.8,
 			"Script": "script text",
 			"IntroWords": 255,

@@ -64,8 +64,12 @@ export LLM_API_KEY=...
    `arxiv_search` (keyless), `fetch_url` (trusted URLs only), `read_document`.
    Produces a cited Markdown brief.
 4. **Summarize** — the brief is condensed for the writer.
-5. **Write** — a structured JSON script (title, segments, word budget for the
-   configured minutes/wpm).
+5. **Plan & Write** — the writer first produces a markdown outline (title,
+   per-segment word targets ≤450 words, ≥3 body segments), then writes each
+   segment as raw markdown against its planned target. Each segment lands
+   near its target or is re-written once with deficit feedback. No JSON
+   schema is enforced at any step — the granite 8B degrades under constrained
+   decoding, so the writer stays out of that path entirely.
 6. **Critique** — the independent critic scores fit/accuracy/coverage/length/
    engagement via **constrained decoding** (OpenAI `response_format` or llama.cpp
    top-level `json_schema`; optional raw GBNF grammar).

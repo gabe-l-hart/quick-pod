@@ -77,6 +77,18 @@ func Write(dir string, opts Options) ([]string, error) {
 		if err := os.MkdirAll(iterDir, 0o755); err != nil {
 			return nil, err
 		}
+		keep := map[string]bool{}
+		for _, it := range opts.Result.Iterations {
+			keep[fmt.Sprintf("iteration-%d.md", it.N)] = true
+			keep[fmt.Sprintf("iteration-%d.json", it.N)] = true
+		}
+		// remove stale iteration files from earlier failed/partial runs
+		entries, _ := os.ReadDir(iterDir)
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "iteration-") && !keep[e.Name()] {
+				_ = os.Remove(filepath.Join(iterDir, e.Name()))
+			}
+		}
 		for _, it := range opts.Result.Iterations {
 			path := filepath.Join(iterDir, fmt.Sprintf("iteration-%d.md", it.N))
 			var b strings.Builder

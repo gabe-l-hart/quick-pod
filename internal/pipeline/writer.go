@@ -11,38 +11,38 @@ import (
 	"github.com/gabe-l-hart/podcasts/internal/prompts"
 )
 
-var metaSchema = map[string]any{
-	"title": "EpisodeMeta",
+type pipelineConfig struct {
+	TargetMinutes  int
+	WordsPerMinute int
+	WordBudget     int
+}
+
+var planSchema = map[string]any{
+	"title": "EpisodePlan",
 	"type":  "object",
 	"properties": map[string]any{
 		"title":   map[string]any{"type": "string"},
 		"summary": map[string]any{"type": "string"},
+		"segments": map[string]any{
+			"type": "array",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"kind":  map[string]any{"type": "string", "enum": []string{"intro", "body", "synthesis", "outro"}},
+					"title": map[string]any{"type": "string"},
+					"words": map[string]any{"type": "number"},
+				},
+				"required": []string{"kind", "title", "words"},
+			},
+		},
 	},
-	"required": []string{"title"},
-}
-
-var segmentSchema = map[string]any{
-	"title": "Segment",
-	"type":  "object",
-	"properties": map[string]any{
-		"kind":       map[string]any{"type": "string", "enum": []string{"intro", "body", "synthesis", "outro"}},
-		"title":      map[string]any{"type": "string"},
-		"text":       map[string]any{"type": "string"},
-		"approx_sec": map[string]any{"type": "number"},
-	},
-	"required": []string{"kind", "text"},
-}
-
-type pipelineConfig struct {
-	TargetMinutes   int
-	WordsPerMinute  int
-	WordBudget      int
+	"required": []string{"title", "segments"},
 }
 
 // docsSummary renders a compact summary of the user's documents.
 func docsSummary(docs []documents.Document) string {
 	if len(docs) == 0 {
-		return "(none)"
+		return ""
 	}
 	var b strings.Builder
 	for _, d := range docs {
@@ -55,128 +55,218 @@ func docsSummary(docs []documents.Document) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-type segmentSpec struct {
-	Kind     string // intro | body | synthesis | outro
-	Words    int    // target words
-	Index    int    // 1-based index within this kind
-	Total    int    // total segments of this kind
+// plannedSegment is one section of the plan.
+type plannedSegment struct {
+	Kind  string // intro | body | synthesis | outro
+	Title string
+	Words int // target spoken words (≤450 enforced)
+	Index int // for body segments: 1-based index
+	Total int // for body segments: total body segments
 }
 
-// segmentPlan splits the word budget across the episode's segments. Body
-// carries the bulk so the model (a small one) cannot underwrite a single
-// long call — each segment is written separately with its own budget.
-func segmentPlan(budget int) []segmentSpec {
-	if budget <= 0 {
-		budget = 2550
+// outline is the planned episode structure.
+type outline struct {
+	Title    string
+	Summary  string
+	Segments []plannedSegment
+}
+
+// fallbackOutline is the deterministic plan used when the planner fails:
+// intro/synthesis/outro at a modest budget, and enough body segments to reach
+// the total with each segment staying under 450 words (the per-call ceiling).
+func fallbackOutline(target int, topic string) *outline {
+	if target <= 0 {
+		target = 2550
 	}
-	intro := budget * 10 / 100
-	body := budget * 72 / 100
-	synth := budget * 8 / 100
-	outro := budget - intro - body - synth
-	if intro < 40 {
-		intro = 40
+	// plan ~12% over the budget so the writer's ~85% fill rate clears the gate
+	target = target + target/8
+	intro := clampInt(target*10/100, 80, 300)
+	synth := clampInt(target*6/100, 80, 250)
+	outro := clampInt(target*8/100, 60, 250)
+	bodyBudget := target - intro - synth - outro
+	const perBody = 450
+	nBody := (bodyBudget + perBody - 1) / perBody
+	if nBody < 3 {
+		nBody = 3
 	}
-	if synth < 40 {
-		synth = 40
+	if nBody > 8 {
+		nBody = 8
 	}
-	if outro < 40 {
-		outro = 40
+	per := bodyBudget / nBody
+	out := &outline{
+		Title: topic,
+		Segments: []plannedSegment{
+			{Kind: "intro", Title: "Intro", Words: intro},
+		},
 	}
-	const bodySegments = 4
-	perBody := body / bodySegments
-	plan := []segmentSpec{{Kind: "intro", Words: intro, Index: 1, Total: 1}}
-	for i := 1; i <= bodySegments; i++ {
-		plan = append(plan, segmentSpec{Kind: "body", Words: perBody, Index: i, Total: bodySegments})
+	for i := 1; i <= nBody; i++ {
+		out.Segments = append(out.Segments, plannedSegment{Kind: "body", Title: fmt.Sprintf("Body %d", i), Words: per, Index: i, Total: nBody})
 	}
-	plan = append(plan, segmentSpec{Kind: "synthesis", Words: synth, Index: 1, Total: 1})
-	plan = append(plan, segmentSpec{Kind: "outro", Words: outro, Index: 1, Total: 1})
+	out.Segments = append(out.Segments, plannedSegment{Kind: "synthesis", Title: "Synthesis", Words: synth})
+	out.Segments = append(out.Segments, plannedSegment{Kind: "outro", Title: "Outro", Words: outro})
+	return out
+}
+
+func clampInt(n, lo, hi int) int {
+	if n < lo {
+		return lo
+	}
+	if n > hi {
+		return hi
+	}
+	return n
+}
+
+func parseOutline(content string) *outline {
+	content = strings.TrimSpace(content)
+	content = strings.TrimSuffix(content, "```")
+	content = strings.TrimPrefix(content, "```json")
+	content = strings.TrimPrefix(content, "```")
+	content = strings.TrimSpace(content)
+	start := strings.Index(content, "{")
+	end := strings.LastIndex(content, "}")
+	if start < 0 || end <= start {
+		return nil
+	}
+	var raw struct {
+		Title   string `json:"title"`
+		Summary string `json:"summary"`
+		Segments []struct {
+			Kind  string  `json:"kind"`
+			Title string  `json:"title"`
+			Words float64 `json:"words"`
+		} `json:"segments"`
+	}
+	if err := json.Unmarshal([]byte(content[start:end+1]), &raw); err != nil {
+		return nil
+	}
+	out := &outline{Title: strings.TrimSpace(raw.Title), Summary: strings.TrimSpace(raw.Summary)}
+	bodyCount := 0
+	for _, seg := range raw.Segments {
+		kind := strings.ToLower(strings.TrimSpace(seg.Kind))
+		if kind != "intro" && kind != "body" && kind != "synthesis" && kind != "outro" {
+			continue
+		}
+		title := strings.TrimSpace(seg.Title)
+		words := clampInt(int(seg.Words), 40, 450)
+		if words == 0 {
+			continue
+		}
+		pseg := plannedSegment{Kind: kind, Title: title, Words: words}
+		if kind == "body" {
+			bodyCount++
+			pseg.Index = bodyCount
+		}
+		out.Segments = append(out.Segments, pseg)
+	}
+	// count and label body segments
+	nBody := 0
+	for _, seg := range out.Segments {
+		if seg.Kind == "body" {
+			nBody++
+		}
+	}
+	for i := range out.Segments {
+		if out.Segments[i].Kind == "body" {
+			out.Segments[i].Total = nBody
+		}
+	}
+	// minimum viable outline: intro + 1 body + outro (synthesis optional)
+	have := map[string]bool{}
+	for _, seg := range out.Segments {
+		have[seg.Kind] = true
+	}
+	if !have["intro"] || !have["body"] || !have["outro"] || len(out.Segments) < 4 {
+		return nil
+	}
+	return out
+}
+
+// planEpisode asks the model for an outline. On any failure or degenerate
+// outline it falls back to a deterministic plan.
+func planEpisode(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, cfg pipelineConfig) *outline {
+	system, err := registry.Render(prompts.ScriptPlanSystem, nil)
+	if err != nil {
+		return fallbackOutline(cfg.WordBudget, topic)
+	}
+	user, err := registry.Render(prompts.ScriptPlanUser, map[string]any{
+		"Topic":          topic,
+		"Summary":        summary,
+		"TargetMinutes":  cfg.TargetMinutes,
+		"WordBudget":     cfg.WordBudget,
+		"WordsPerMinute": cfg.WordsPerMinute,
+	})
+	if err != nil {
+		return fallbackOutline(cfg.WordBudget, topic)
+	}
+	resp, err := llmClient.Chat(ctx, []llm.Message{
+		{Role: "system", Content: system},
+		{Role: "user", Content: user},
+	}, llm.ChatOptions{ResponseFormat: planSchema})
+	if err != nil {
+		return fallbackOutline(cfg.WordBudget, topic)
+	}
+	plan := parseOutline(resp.Content)
+	if plan == nil {
+		return fallbackOutline(cfg.WordBudget, topic)
+	}
+	if strings.TrimSpace(plan.Title) == "" {
+		plan.Title = topic
+	}
 	return plan
 }
 
-// WriteScript produces one script from the brief. It writes the title and
-// summary first, then each segment in order — one model call per segment,
-// each with an explicit word budget — and stitches the pieces together.
-func WriteScript(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, issues []string, cfg pipelineConfig) (*Script, error) {
-	meta, err := writeMeta(ctx, llmClient, registry, topic, summary)
-	if err != nil {
-		return nil, err
+// priorBlock renders the previous sections as unambiguous quoted lines so the
+// model cannot echo them into its own output.
+func priorBlock(prior []string) string {
+	if len(prior) == 0 {
+		return ""
 	}
-	plan := segmentPlan(cfg.WordBudget)
-	prior := ""
+	var b strings.Builder
+	for _, line := range prior {
+		b.WriteString("- ")
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// WriteScript produces one script from the brief. It plans the episode (one
+// call), then writes each segment as raw markdown against its planned target,
+// stitching the pieces together.
+func WriteScript(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, issues []string, cfg pipelineConfig) (*Script, error) {
+	plan := planEpisode(ctx, llmClient, registry, topic, summary, cfg)
+
 	var segments []Segment
-	for _, spec := range plan {
+	var prior []string
+	for _, spec := range plan.Segments {
 		seg, err := writeSegmentWithBudget(ctx, llmClient, registry, topic, summary, docs, spec, prior, issues, cfg)
 		if err != nil {
 			return nil, err
 		}
 		segments = append(segments, *seg)
-		prior = appendPrior(prior, seg.Kind, seg.Title, seg.Text)
+		title := strings.TrimSpace(spec.Title)
+		if title == "" {
+			title = seg.Kind
+		}
+		prior = append(prior, fmt.Sprintf("%s: %s", spec.Kind, title))
 	}
+
 	// re-derive approx_sec from word count
 	wpm := cfg.WordsPerMinute
 	for i := range segments {
 		wordCount := len(strings.Fields(segments[i].Text))
 		sec := float64(wordCount) / float64(wpm) * 60
-		if segments[i].ApproxSec <= 0 {
+		if sec > 0 {
 			segments[i].ApproxSec = sec
 		}
 	}
-	return &Script{Title: meta.Title, Summary: meta.Summary, Segments: segments}, nil
-}
-
-type episodeMeta struct{ Title, Summary string }
-
-// writeMeta produces the episode title and one-sentence description.
-func writeMeta(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string) (*episodeMeta, error) {
-	system, err := registry.Render(prompts.ScriptMetaSystem, nil)
-	if err != nil {
-		return nil, err
-	}
-	user, err := registry.Render(prompts.ScriptMetaUser, map[string]any{
-		"Topic":   topic,
-		"Summary": summary,
-	})
-	if err != nil {
-		return nil, err
-	}
-	resp, err := llmClient.Chat(ctx, []llm.Message{
-		{Role: "system", Content: system},
-		{Role: "user", Content: user},
-	}, llm.ChatOptions{ResponseFormat: metaSchema})
-	if err != nil {
-		return nil, fmt.Errorf("script meta: %w", err)
-	}
-	raw, err := parseJSONObject(resp.Content, "script meta")
-	if err != nil {
-		return nil, err
-	}
-	var m episodeMeta
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("script meta: invalid JSON: %w", err)
-	}
-	if strings.TrimSpace(m.Title) == "" {
-		return nil, fmt.Errorf("script meta: missing title")
-	}
-	return &m, nil
-}
-
-// appendPrior keeps a compact record of what earlier segments covered so each
-// segment knows where it sits in the episode.
-func appendPrior(prior string, kind, title, text string) string {
-	snippet := strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
-	if len(snippet) > 140 {
-		snippet = snippet[:140] + "…"
-	}
-	line := fmt.Sprintf("[%s] %s — %s", kind, title, snippet)
-	if prior == "" {
-		return line
-	}
-	return prior + "\n" + line
+	return &Script{Title: plan.Title, Summary: plan.Summary, Segments: segments}, nil
 }
 
 // writeSegmentWithBudget writes one segment, re-writing it once with explicit
 // deficit feedback if the draft falls far below its word budget.
-func writeSegmentWithBudget(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, spec segmentSpec, prior string, issues []string, cfg pipelineConfig) (*Segment, error) {
+func writeSegmentWithBudget(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, spec plannedSegment, prior []string, issues []string, cfg pipelineConfig) (*Segment, error) {
 	iss := issues
 	for attempt := 1; attempt <= 2; attempt++ {
 		seg, err := writeSegment(ctx, llmClient, registry, topic, summary, docs, spec, prior, iss, cfg)
@@ -184,7 +274,7 @@ func writeSegmentWithBudget(ctx context.Context, llmClient LLM, registry *prompt
 			return nil, err
 		}
 		words := len(strings.Fields(seg.Text))
-		if attempt == 2 || words >= spec.Words*3/4 {
+		if attempt == 2 || words >= spec.Words*4/5 {
 			return seg, nil
 		}
 		iss = append(append([]string{}, issues...), fmt.Sprintf("Your last draft of the %s segment was only %d words (target ~%d). Expand it with concrete detail — anecdotes, examples, technical specifics — do not stop early.", spec.Kind, words, spec.Words))
@@ -193,7 +283,7 @@ func writeSegmentWithBudget(ctx context.Context, llmClient LLM, registry *prompt
 }
 
 // writeSegment produces one segment of the episode.
-func writeSegment(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, spec segmentSpec, prior string, issues []string, cfg pipelineConfig) (*Segment, error) {
+func writeSegment(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, spec plannedSegment, prior []string, issues []string, cfg pipelineConfig) (*Segment, error) {
 	system, err := registry.Render(prompts.ScriptSegmentSystem, nil)
 	if err != nil {
 		return nil, err
@@ -210,7 +300,7 @@ func writeSegment(ctx context.Context, llmClient LLM, registry *prompts.Registry
 		"Index":       spec.Index,
 		"Total":       spec.Total,
 		"TargetWords": spec.Words,
-		"Prior":       prior,
+		"Prior":       priorBlock(prior),
 		"Issues":      issuesText,
 	})
 	if err != nil {
@@ -219,57 +309,76 @@ func writeSegment(ctx context.Context, llmClient LLM, registry *prompts.Registry
 	resp, err := llmClient.Chat(ctx, []llm.Message{
 		{Role: "system", Content: system},
 		{Role: "user", Content: user},
-	}, llm.ChatOptions{ResponseFormat: segmentSchema})
+	}, llm.ChatOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("script writer: %w", err)
 	}
-	seg, err := parseSegment(resp.Content, spec.Kind)
+	seg, err := parseSegment(resp.Content, spec)
 	if err != nil {
 		return nil, fmt.Errorf("script writer: %w (content: %.300q)", err, resp.Content)
 	}
 	return seg, nil
 }
 
-// parseSegment decodes one segment, tolerating code fences and prose.
-func parseSegment(content, kind string) (*Segment, error) {
+// parseSegment turns the model's markdown output into a Segment.
+func parseSegment(content string, spec plannedSegment) (*Segment, error) {
 	content = strings.TrimSpace(content)
-	content = strings.TrimPrefix(content, "```json")
-	content = strings.TrimPrefix(content, "```")
+	// strip code fences if the model emitted any anyway
 	content = strings.TrimSuffix(content, "```")
+	content = strings.TrimPrefix(content, "```markdown")
+	content = strings.TrimPrefix(content, "```md")
+	content = strings.TrimPrefix(content, "```")
 	content = strings.TrimSpace(content)
-	start := strings.Index(content, "{")
-	end := strings.LastIndex(content, "}")
-	if start < 0 || end <= start {
-		return nil, fmt.Errorf("no JSON object found")
+	// drop a leading title line the model may have echoed ("# ...")
+	if strings.HasPrefix(content, "#") {
+		if idx := strings.Index(content, "\n"); idx >= 0 {
+			content = strings.TrimSpace(content[idx+1:])
+		} else {
+			content = ""
+		}
 	}
-	content = content[start : end+1]
-	var seg Segment
-	if err := json.Unmarshal([]byte(content), &seg); err != nil {
-		return nil, fmt.Errorf("invalid segment JSON: %w", err)
+	// drop any markdown heading lines - they are not spoken text
+	var paras []string
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		paras = append(paras, line)
 	}
-	if seg.Kind == "" {
-		seg.Kind = kind
-	}
-	if strings.TrimSpace(seg.Text) == "" {
+	content = strings.Join(paras, "\n\n")
+	// remove markdown emphasis markers
+	content = strings.NewReplacer("**", "", "__", "", "*", "", "_", "").Replace(content)
+	if strings.TrimSpace(content) == "" {
 		return nil, fmt.Errorf("segment missing text")
 	}
-	if seg.Title == "" {
-		seg.Title = strings.Title(seg.Kind)
+	title := strings.TrimSpace(spec.Title)
+	if title == "" {
+		title = fallbackTitle(spec)
 	}
-	return &seg, nil
+	return &Segment{
+		Kind:  spec.Kind,
+		Title: title,
+		Text:  content,
+	}, nil
 }
 
-// parseJSONObject extracts the JSON object from a response.
-func parseJSONObject(content, what string) ([]byte, error) {
-	content = strings.TrimSpace(content)
-	content = strings.TrimPrefix(content, "```json")
-	content = strings.TrimPrefix(content, "```")
-	content = strings.TrimSuffix(content, "```")
-	content = strings.TrimSpace(content)
-	start := strings.Index(content, "{")
-	end := strings.LastIndex(content, "}")
-	if start < 0 || end <= start {
-		return nil, fmt.Errorf("%s: no JSON object found", what)
+func fallbackTitle(spec plannedSegment) string {
+	switch spec.Kind {
+	case "intro":
+		return "Intro"
+	case "body":
+		if spec.Total > 1 {
+			return fmt.Sprintf("Body %d", spec.Index)
+		}
+		return "Body"
+	case "synthesis":
+		return "Synthesis"
+	case "outro":
+		return "Outro"
 	}
-	return []byte(content[start : end+1]), nil
+	return spec.Kind
 }

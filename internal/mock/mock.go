@@ -12,8 +12,9 @@ import (
 )
 
 // Client is a deterministic mock of the primary LLM. Behavior depends on the
-// system prompt: the research agent gets a tool call then a brief, the
-// writer gets a valid JSON script, the critic gets a JSON critique.
+// system prompt: the research agent gets a brief, the planner gets a markdown
+// outline, the segment writer gets plain markdown text, the critic gets a JSON
+// critique.
 type Client struct {
 	// CriticFailures is how many critic calls should fail first.
 	CriticFailures int
@@ -60,35 +61,25 @@ func (c *Client) Chat(ctx context.Context, msgs []llm.Message, opts llm.ChatOpti
 		return &llm.Response{Content: "Mock summary"}, nil
 	}
 
-	// Episode meta: title + one-sentence summary
-	if strings.Contains(system, "Write the title and a one-sentence") {
-		b, _ := json.Marshal(map[string]any{"title": "Mock Episode", "summary": "A mock episode used to exercise the pipeline."})
+	// Planner: return a deterministic JSON plan
+	if strings.Contains(system, "plan the structure") {
+		b, _ := json.Marshal(map[string]any{
+			"title":   "Mock Episode",
+			"summary": "A mock episode used to exercise the pipeline.",
+			"segments": []map[string]any{
+				{"kind": "intro", "title": "Intro", "words": 80},
+				{"kind": "body", "title": "Body 1", "words": 160},
+				{"kind": "body", "title": "Body 2", "words": 160},
+				{"kind": "synthesis", "title": "Synthesis", "words": 80},
+				{"kind": "outro", "title": "Outro", "words": 80},
+			},
+		})
 		return &llm.Response{Content: string(b)}, nil
 	}
 
-	// Writer (per-segment): return one segment for the requested kind
+	// Segment writer: return one segment as plain markdown text
 	if strings.Contains(system, "Write ONE segment") {
-		kind := "body"
-		for _, m := range msgs {
-			if m.Role == "user" {
-				if s, ok := m.Content.(string); ok {
-					if i := strings.Index(s, "Segment to write: "); i >= 0 {
-						rest := s[i+len("Segment to write: "):]
-						if j := strings.Index(rest, " "); j >= 0 {
-							kind = rest[:j]
-						} else {
-							kind = rest
-						}
-					}
-				}
-			}
-		}
-		b, _ := json.Marshal(map[string]any{
-			"kind":  kind,
-			"title": strings.Title(kind),
-			"text":  "Welcome to this mock episode, where today we explore the topic thoroughly and look at why it matters for the listener.",
-		})
-		return &llm.Response{Content: string(b)}, nil
+		return &llm.Response{Content: "Welcome to this mock episode, where today we explore the topic thoroughly and look at why it matters for the listener."}, nil
 	}
 
 	// Critic: return a JSON critique; first CriticFailures calls fail

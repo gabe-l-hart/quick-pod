@@ -23,10 +23,10 @@ const (
 	ResearchUser        = "research.user"
 	SummarizeSystem     = "summarize.system"
 	SummarizeUser       = "summarize.user"
+	ScriptPlanSystem    = "script.plan.system"
+	ScriptPlanUser      = "script.plan.user"
 	ScriptSegmentSystem = "script.segment.system"
 	ScriptSegmentUser   = "script.segment.user"
-	ScriptMetaSystem    = "script.meta.system"
-	ScriptMetaUser      = "script.meta.user"
 	CriticSystem        = "critic.system"
 	CriticUser          = "critic.user"
 	DecisionTopicFit    = "decision.topic_fit"
@@ -85,6 +85,33 @@ No fluff, no headers. Keep inline citations ([n]).`,
 
 Summarize it for a podcast scriptwriter. Keep inline citations ([n]).`,
 
+	ScriptPlanSystem: `You are a podcast producer. You plan the structure of a
+spoken-word episode before it is written.
+
+Rules for the plan:
+- title: an engaging episode title (a few words, no quotes)
+- summary: one sentence describing the episode
+- one segment per planned section, each with:
+    kind: intro | body | synthesis | outro
+    title: a short segment title
+    words: the target spoken word count for the segment
+- The body segments carry the bulk of the word budget (~70%).
+- Each segment must target AT MOST 450 spoken words — the writer cannot
+  reliably exceed that in one call. Use at least 4-5 body segments to reach
+  the total.
+- The word targets must sum to roughly 10-15% ABOVE the episode target (e.g.
+  ~2900 words for a 2550-word target) — the writer typically delivers ~85%
+  of each segment target.`,
+
+	ScriptPlanUser: `Topic: {{.Topic}}
+
+Brief (the only source of facts — read it carefully):
+{{.Summary}}
+
+Target: about {{.TargetMinutes}} minutes, roughly {{.WordBudget}} words at {{.WordsPerMinute}} wpm.
+
+Produce the plan now.`,
+
 	ScriptSegmentSystem: `You are a podcast writer.
 
 Write ONE segment of a 15-20 minute spoken-word podcast episode about the given
@@ -93,49 +120,33 @@ topic. You are NOT writing the whole episode.
 Rules:
 - Ground every fact in the research brief and the provided documents. Never
   invent facts, quotes, statistics or names.
-- Sound natural spoken: short sentences, warm but concise. No markdown, no stage
-  directions, no emoji, no bullet points.
+- Sound natural spoken: short sentences. No markdown headers, no stage directions,
+  no emoji, no bullet points.
 - Write approximately the word count given in the prompt. Do not pad, do not
   shortcut, do not stop early - carry the segment with concrete detail.
 - Stay in the segment's register (intro welcomes, body expands, synthesis pulls
   together, outro closes). Do not narrate the structure to the audience.
 
-Your output MUST be a JSON object matching the required schema:
-    kind: intro | body | synthesis | outro
-    title: a short segment title
-    text: the spoken text of this segment`,
+Your output is plain spoken text, as paragraphs. Do not add any heading, title
+line, markdown, or commentary.`,
 
 	ScriptSegmentUser: `Topic: {{.Topic}}
 
-Research brief (the only source of facts - read it carefully):
+Research brief (the only source of facts — read it carefully):
 {{.Summary}}
 
-Provided documents (only if they matter to the topic):
+{{if .DocsSummary}}Provided documents (only if they matter to the topic):
 {{.DocsSummary}}
 
-Segment to write: {{.Kind}}{{if gt .Total 1}} — segment {{.Index}} of {{.Total}}{{end}}
+{{end}}Segment to write: {{.Kind}}{{if gt .Total 1}} — segment {{.Index}} of {{.Total}}{{end}}
 Target: ~{{.TargetWords}} words of spoken text.
-{{if .Prior}}
-Earlier segments (do not repeat them):
+{{if .Prior}}Previous sections covered (do not repeat them):
 {{.Prior}}
-{{end}}
-{{if .Issues}}
-Issues from a previous attempt (fix these):
+
+{{end}}{{if .Issues}}Issues from a previous attempt (fix these):
 {{.Issues}}
-{{end}}
-Write the {{.Kind}} segment now.`,
 
-	ScriptMetaSystem: `You are a podcast writer.
-
-Write the title and a one-sentence episode description for a 15-20 minute spoken
-episode about the given topic. No markdown.`,
-
-	ScriptMetaUser: `Topic: {{.Topic}}
-
-Research brief highlights (the only source of facts - read it carefully):
-{{.Summary}}
-
-Write the episode title (a few words, no quotes) and the one-sentence summary.`,
+{{end}}Write the {{.Kind}} segment now. Do not wrap your output in code fences — write the spoken text as plain paragraphs.`,
 
 	CriticSystem: `You are a critical editor for a podcast.
 
@@ -233,7 +244,7 @@ func New(overrides map[string]string, files map[string]string) (*Registry, error
 // Names is the list of known prompt names (stable order).
 func (r *Registry) Names() []string {
 	names := make([]string, 0, len(r.tmpl))
-	for _, n := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptSegmentSystem, ScriptSegmentUser, ScriptMetaSystem, ScriptMetaUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement} {
+	for _, n := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptPlanSystem, ScriptPlanUser, ScriptSegmentSystem, ScriptSegmentUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement} {
 		names = append(names, n)
 	}
 	return names
