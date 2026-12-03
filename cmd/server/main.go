@@ -27,16 +27,19 @@ func main() {
 		configPath string
 		addr       string
 		outDir     string
+		enableWeb  bool
 	)
 	flag.StringVar(&configPath, "config", "", "path to config file (default: $QUICK_POD_HOME/podcasts.yaml)")
 	flag.StringVar(&addr, "addr", "", "listen address (overrides server.addr in config, default :8080)")
 	flag.StringVar(&outDir, "out", "", "output directory for episodes (overrides paths.output_dir, default $QUICK_POD_HOME/out)")
+	flag.BoolVar(&enableWeb, "web", false, "enable web UI (also server.enable_web in config)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "quick-pod server — REST API backend\n\n")
 		fmt.Fprintf(os.Stderr, "Usage: %s [flags]\n\nFlags:\n", os.Args[0])
 		flag.PrintDefaults()
 		fmt.Fprintf(os.Stderr, "\nExamples:\n")
 		fmt.Fprintf(os.Stderr, "  %s --addr :8080\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s --addr :8080 --web\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s --config ./podcasts.yaml --addr :9090\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "\nEndpoints:\n")
 		fmt.Fprintf(os.Stderr, "  POST   /api/episodes          create episode\n")
@@ -63,6 +66,9 @@ func main() {
 	if outDir != "" {
 		cfg.Paths.OutputDir = outDir
 	}
+	if enableWeb {
+		cfg.Server.EnableWeb = true
+	}
 
 	effectiveOut := cfg.Paths.OutputDir
 	if effectiveOut == "" {
@@ -84,6 +90,7 @@ func main() {
 		ConfigPath: resolveConfigPath(configPath),
 		OutDir:     effectiveOut,
 		Logger:     logger,
+		EnableWeb:  enableWeb,
 	}
 	srv, err := server.New(srvOpts)
 	if err != nil {

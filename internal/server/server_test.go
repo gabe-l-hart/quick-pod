@@ -685,3 +685,126 @@ func TestHomeFallback(t *testing.T) {
 		t.Fatal("home.OutputDir empty")
 	}
 }
+
+func TestWebUIEnabled(t *testing.T) {
+	cfg := testConfig(t)
+	outDir := t.TempDir()
+	cfg.Paths.OutputDir = outDir
+	cfg.Server.EnableWeb = true
+	srv, err := New(Options{Config: cfg, OutDir: outDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Root should serve embedded UI
+	req := httptest.NewRequest("GET", "/", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("web root code=%d want 200", rec.Code)
+	}
+	ct := rec.Header().Get("Content-Type")
+	if !strings.Contains(ct, "text/html") {
+		t.Fatalf("content-type=%q want html", ct)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "quick-pod") {
+		t.Fatalf("body missing quick-pod title")
+	}
+	if !strings.Contains(body, "catalog") {
+		t.Fatalf("body missing catalog container")
+	}
+	// Check assets
+	for _, path := range []string{"/style.css", "/app.js"} {
+		req = httptest.NewRequest("GET", path, nil)
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s code=%d want 200", path, rec.Code)
+		}
+		if rec.Body.Len() == 0 {
+			t.Fatalf("%s empty body", path)
+		}
+	}
+	// API still works
+	req = httptest.NewRequest("GET", "/api", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("api with web code=%d", rec.Code)
+	}
+}
+
+func TestWebUIDisabled(t *testing.T) {
+	srv, _ := newTestServer(t)
+	req := httptest.NewRequest("GET", "/", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("root code=%d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "quick-pod API server") {
+		t.Fatalf("disabled root should show API info, got %.200s", body)
+	}
+}
+
+func TestWebUIFlagOverridesConfig(t *testing.T) {
+	cfg := testConfig(t)
+	outDir := t.TempDir()
+	cfg.Paths.OutputDir = outDir
+	cfg.Server.EnableWeb = false
+	srv, err := New(Options{Config: cfg, OutDir: outDir, EnableWeb: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), "catalog") {
+		t.Fatal("flag should enable web UI even when config disabled")
+	}
+}
+
+func TestWebUIIntegrationWithEpisodes(t *testing.T) {
+	cfg := testConfig(t)
+	outDir := t.TempDir()
+	cfg.Paths.OutputDir = outDir
+	cfg.Server.EnableWeb = true
+	srv, _ := New(Options{Config: cfg, OutDir: outDir})
+	// Create episode via API
+	body := `{"topic":"web ui integration test","mock":true}`
+	req := httptest.NewRequest("POST", "/api/episodes", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != 202 {
+		t.Fatalf("create code=%d", rec.Code)
+	}
+	var cr CreateEpisodeResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &cr)
+	// wait
+	for i:=0;i<100;i++ {
+		req = httptest.NewRequest("GET", "/api/jobs/"+cr.JobID, nil)
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		var job Job
+		_ = json.Unmarshal(rec.Body.Bytes(), &job)
+		if job.Status==JobCompleted {break}
+		time.Sleep(20*time.Millisecond)
+	}
+	// UI should still be served alongside catalog data
+	req = httptest.NewRequest("GET", "/", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "quick-pod") {
+		t.Fatalf("UI after episode creation failed")
+	}
+	req = httptest.NewRequest("GET", "/api/episodes", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	var list ListEpisodesResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if list.Count != 1 {
+		t.Fatalf("count=%d want 1", list.Count)
+	}
+}

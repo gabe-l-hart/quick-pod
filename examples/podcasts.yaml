@@ -86,7 +86,8 @@ server:
   allow_cors: true            # enable CORS for browser clients
   read_timeout: "15s"
   write_timeout: "30s"
-  # static_dir: "./web"      # optional: serve static files at /
+  enable_web: false           # serve embedded web UI at / (or pass --web)
+  # static_dir: "./web"      # optional: serve static files at / (overrides enable_web)
 
 # ---------- PROMPTS (optional) ----------
 # Override any baked-in prompt. Priority: inline > file > default.

@@ -19,12 +19,13 @@ import (
 
 // Server is the REST backend.
 type Server struct {
-	cfg       *config.Config
-	outDir    string
+	cfg        *config.Config
+	outDir     string
 	configPath string
-	mux       *http.ServeMux
-	jobs      *JobManager
-	logger    *log.Logger
+	mux        *http.ServeMux
+	jobs       *JobManager
+	logger     *log.Logger
+	enableWeb  bool
 }
 
 // Options configures the server.
@@ -33,6 +34,7 @@ type Options struct {
 	ConfigPath string // path to podcasts.yaml, for job workers to reload
 	OutDir     string // overrides cfg.Paths.OutputDir
 	Logger     *log.Logger
+	EnableWeb  bool // force-enable embedded web UI (flag overrides config)
 }
 
 // New creates a Server. cfg must be validated.
@@ -55,6 +57,7 @@ func New(opts Options) (*Server, error) {
 		configPath: opts.ConfigPath,
 		jobs:       NewJobManager(),
 		logger:     opts.Logger,
+		enableWeb:  opts.EnableWeb || opts.Config.Server.EnableWeb,
 	}
 	if s.logger == nil {
 		s.logger = log.New(os.Stdout, "[server] ", log.LstdFlags)
@@ -106,12 +109,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
 	s.mux.HandleFunc("GET /api/jobs/{id}/logs", s.handleGetJobLogs)
 
-	// Static files if configured
+	// Static files or embedded web UI at /
 	if s.cfg.Server.StaticDir != "" {
 		staticDir := home.ExpandPath(s.cfg.Server.StaticDir)
 		s.mux.Handle("GET /", http.FileServer(http.Dir(staticDir)))
+	} else if s.enableWeb {
+		// Embedded web UI (index.html, style.css, app.js)
+		s.mux.Handle("GET /", webHandler())
+		s.mux.HandleFunc("GET /api", s.handleAPIRoot)
 	} else {
-		// Root info page
+		// Root info page (when UI not enabled)
 		s.mux.HandleFunc("GET /", s.handleRoot)
 		s.mux.HandleFunc("GET /api", s.handleAPIRoot)
 	}

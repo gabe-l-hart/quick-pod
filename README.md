@@ -358,6 +358,52 @@ ws.send(JSON.stringify({action: 'seek', position: 1048576}));
 For production, swapping the minimal upgrader for `gorilla/websocket` or
 `coder/websocket` is a drop-in change — the wire protocol is unchanged.
 
+### Web UI (optional, flag-gated)
+
+An embedded single-page UI ships with the server — no build step, no external deps.
+It shows a **catalog of all episodes** and a **create form** that POSTs to the same
+`POST /api/episodes` the CLI uses.
+
+Enable it with a flag or config:
+
+```bash
+./quick-pod --serve --web                # at http://localhost:8080/
+./quick-pod-server --addr :9090 --web    # standalone server
+```
+
+```yaml
+# podcasts.yaml
+server:
+  enable_web: true   # same as --web
+```
+
+When enabled, `GET /` serves the UI (`index.html` + `style.css` + `app.js` embedded
+via `go:embed`); `GET /api` still returns the JSON API index, all `GET /api/*`
+and `GET /health` remain unchanged. `GET /unknown` falls back to `index.html`
+(SPA-style) so refresh on deep links works. `static_dir` takes precedence over
+the embedded UI if both are set.
+
+**What the UI does:**
+
+* **Catalog** — grid of episode cards (topic, verdict badge, audio badge, word count,
+  duration, iterations, date). Filters: text search (`topic`/`episode_id`/`slug`),
+  `has_audio` toggle, sort (newest/oldest/words/duration). Auto-refreshes every 6s
+  when jobs are running. Each card has an inline `<audio>` player wired to
+  `GET /api/episodes/{id}/audio` (HTTP Range).
+* **Create** — collapsible form mirroring CLI flags exactly: `topic` (required textarea),
+  `docs` (repeatable inputs for URLs/arXiv IDs/paths), `mock`/`dry_run`/`force`/
+  `force_render` toggles, `update_phase` select. Submit → `POST /api/episodes` →
+  `202 {job_id}` → live-polls `GET /api/jobs/{id}` showing logs in a console pane.
+  Conflict `409` is surfaced as “already exists — use force”.
+* **Detail** — click any card → modal with tabs: Overview (meta table + audio player),
+  Script (`script.json` + `script.md`), Research (`research.json` + `research.md`),
+  Critique, Iterations. Delete action calls `DELETE /api/episodes/{id}` with confirm.
+* **Jobs + health** — header health dot from `GET /health`, stats bar (totals),
+  running-jobs strip, toasts.
+
+Screenshots live at runtime — run with `--web` and visit `http://localhost:8080/`.
+A minimal standalone example stays in `examples/player.html`.
+
 ### Server config
 
 `server:` in `podcasts.yaml` (see `examples/podcasts.yaml`):
@@ -368,7 +414,8 @@ server:
   allow_cors: true
   read_timeout: "15s"
   write_timeout: "30s"
-  static_dir: "./web"   # optional: serve static files at /
+  enable_web: true       # serve embedded UI at / (also --web)
+  static_dir: "./web"   # optional: serve static files at / (overrides enable_web)
 ```
 
 All values are validated at startup.
@@ -404,6 +451,7 @@ internal/
   audio/                     WAV parse/concat
   artifacts/                 script/research/critique/meta writers
   server/                    REST backend (episodes, jobs, audio Range/stream/WS)
+  server/web/                embedded web UI (index.html + style.css + app.js, go:embed)
   mock/                      deterministic offline LLM (dev mode)
 ```
 

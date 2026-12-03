@@ -122,6 +122,7 @@ type ServerConfig struct {
 	ReadTimeout  string `yaml:"read_timeout" json:"read_timeout"`   // e.g. "5s" (default "15s")
 	WriteTimeout string `yaml:"write_timeout" json:"write_timeout"` // e.g. "10s" (default "30s")
 	StaticDir    string `yaml:"static_dir" json:"static_dir"`       // optional directory to serve at /
+	EnableWeb    bool   `yaml:"enable_web" json:"enable_web"`       // serve embedded web UI at /
 }
 
 // Config is the root configuration object.

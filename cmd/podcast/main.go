@@ -44,6 +44,7 @@ func main() {
 		version    bool
 		serve      bool
 		serveAddr  string
+		serveWeb   bool
 	)
 	var docs stringSlice
 	flag.StringVar(&configPath, "config", "", "path to the config file (default: $QUICK_POD_HOME/podcasts.yaml, or "+"~/Library/Application Support/quick-pod/podcasts.yaml on macOS)")
@@ -59,6 +60,7 @@ func main() {
 	flag.BoolVar(&version, "version", false, "print version and exit")
 	flag.BoolVar(&serve, "serve", false, "run as REST server instead of CLI (see --addr)")
 	flag.StringVar(&serveAddr, "addr", "", "listen address for --serve (overrides server.addr in config, default :8080)")
+	flag.BoolVar(&serveWeb, "web", false, "enable web UI (also server.enable_web in config)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "podcast — research-driven podcast script → audio\n\n")
 		fmt.Fprintf(os.Stderr, "Usage: podcast --topic \"<topic>\" [flags]\n")
@@ -69,6 +71,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  podcast --topic \"...\" --docs 1706.03762 --dry-run\n")
 		fmt.Fprintf(os.Stderr, "  podcast --topic \"...\" --mock  # offline dev mode\n")
 		fmt.Fprintf(os.Stderr, "  podcast --serve --addr :8080  # REST server\n")
+		fmt.Fprintf(os.Stderr, "  podcast --serve --web           # with web UI at /\n")
 		fmt.Fprintf(os.Stderr, "\nServer endpoints:\n")
 		fmt.Fprintf(os.Stderr, "  POST   /api/episodes          create episode\n")
 		fmt.Fprintf(os.Stderr, "  GET    /api/episodes          list episodes\n")
@@ -80,7 +83,7 @@ func main() {
 
 	// Serve mode: start REST server.
 	if serve {
-		if err := runServer(configPath, serveAddr, outDir); err != nil {
+		if err := runServer(configPath, serveAddr, outDir, serveWeb); err != nil {
 			fmt.Fprintf(os.Stderr, "\nerror: %v\n", err)
 			os.Exit(1)
 		}
@@ -109,7 +112,7 @@ func main() {
 	}
 }
 
-func runServer(configPath, addr, outDir string) error {
+func runServer(configPath, addr, outDir string, enableWeb bool) error {
 	cfg, err := loadServerConfig(configPath)
 	if err != nil {
 		return err
@@ -119,6 +122,9 @@ func runServer(configPath, addr, outDir string) error {
 	}
 	if outDir != "" {
 		cfg.Paths.OutputDir = outDir
+	}
+	if enableWeb {
+		cfg.Server.EnableWeb = true
 	}
 	effectiveOut := cfg.Paths.OutputDir
 	if effectiveOut == "" {
@@ -134,6 +140,7 @@ func runServer(configPath, addr, outDir string) error {
 		ConfigPath: resolveServerConfigPath(configPath),
 		OutDir:     effectiveOut,
 		Logger:     logger,
+		EnableWeb:  enableWeb,
 	})
 	if err != nil {
 		return err
