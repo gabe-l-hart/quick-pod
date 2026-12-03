@@ -43,12 +43,18 @@ type Options struct {
 	Verbose     bool
 	Version     bool
 	Stdout      io.Writer
+	// VoiceSamplePath is an optional override for tts.speaker_ref – a path to a short
+	// reference clip (WAV/MP3, <=30s) used to clone one consistent voice. When set it
+	// takes precedence over cfg.TTS.SpeakerRef. The file is copied into the episode
+	// directory as voice-sample.wav for provenance.
+	VoiceSamplePath string
+	// VoiceSampleText is the transcript of VoiceSamplePath, passed as speaker_ref_text
+	// for ICL mode (optional).
+	VoiceSampleText string
 }
 
 // Run executes the full flow.
 func Run(ctx context.Context, opts Options, stdout io.Writer) error {
-	logf := func(format string, args ...any) { fmt.Fprintf(stdout, format+"\n", args...) }
-
 	if opts.Version {
 		fmt.Fprintln(stdout, "podcast dev (no version baked in)")
 		return nil
@@ -67,6 +73,33 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 	cfg, err := loadConfig(opts)
 	if err != nil {
 		return err
+	}
+	return RunWithConfig(ctx, cfg, opts, stdout)
+}
+
+// RunWithConfig executes the full flow with an already-loaded config.
+// It is the entry point used by the server when a per-request voice override
+// is needed (the server builds a config copy with the uploaded voice sample
+// and passes it here). The CLI's Run loads the config and then delegates here.
+func RunWithConfig(ctx context.Context, cfg *config.Config, opts Options, stdout io.Writer) error {
+	logf := func(format string, args ...any) { fmt.Fprintf(stdout, format+"\n", args...) }
+
+	// Make a per-run copy so we don't mutate the caller's config (important when the server
+	// reuses s.cfg across concurrent jobs).
+	cfgCopy := *cfg
+	cfg = &cfgCopy
+	// Apply per-run voice override if provided (API upload or --voice flag).
+	// This takes precedence over cfg.TTS.SpeakerRef from the config file.
+	if opts.VoiceSamplePath != "" {
+		if _, err := os.Stat(opts.VoiceSamplePath); err != nil {
+			return fmt.Errorf("voice sample: %w", err)
+		}
+		cfg.TTS.SpeakerRef = opts.VoiceSamplePath
+		cfg.TTS.SpeakerRefText = opts.VoiceSampleText
+		logf("voice: using per-request sample %s (%s)", opts.VoiceSamplePath, formatBytes(fileSize(opts.VoiceSamplePath)))
+		if opts.VoiceSampleText != "" {
+			logf("voice: transcript %q", opts.VoiceSampleText)
+		}
 	}
 
 	// Resolve output/episode identity early for conflict detection.
@@ -313,6 +346,19 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		}
 	}
 
+	// Persist voice sample for provenance when an override was used (even for dry-run/mock, so the
+	// episode dir records which voice was requested). We copy the temp upload into the episode
+	// dir as voice-sample.wav and use that path for meta.json; the temp file is cleaned up by the
+	// server after this run returns.
+	voiceRefForMeta := cfg.TTS.SpeakerRef
+	if opts.VoiceSamplePath != "" && fileExists(opts.VoiceSamplePath) {
+		if persisted, err := copyVoiceSampleToEpisode(episodeDir, opts.VoiceSamplePath, logf); err != nil {
+			logf("voice: failed to persist sample: %v", err)
+		} else {
+			voiceRefForMeta = persisted
+		}
+	}
+
 	// ---- artifacts ----
 	written, err := artifacts.Write(episodeDir, artifacts.Options{
 		Topic:           opts.Topic,
@@ -326,7 +372,7 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		AudioFormat:     audioFormat,
 		AudioChunks:     audioChunks,
 		AudioSeconds:    audioSeconds,
-		AudioSpeakerRef: cfg.TTS.SpeakerRef,
+		AudioSpeakerRef: voiceRefForMeta,
 		RenderedAudio:   rendered,
 	})
 	if err != nil {
@@ -363,6 +409,45 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		return fmt.Errorf("episode did not reach PASS after %d iterations (see %s)", len(result.Iterations), episodeDir)
 	}
 	return nil
+}
+
+func fileSize(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
+}
+
+func formatBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	if n < 1024*1024 {
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+}
+
+func copyVoiceSampleToEpisode(episodeDir, srcPath string, logf func(string, ...any)) (string, error) {
+	if err := os.MkdirAll(episodeDir, 0o755); err != nil {
+		return "", err
+	}
+	ext := filepath.Ext(srcPath)
+	if ext == "" {
+		ext = ".wav"
+	}
+	dst := filepath.Join(episodeDir, "voice-sample"+ext)
+	// Also keep a .wav alias for backwards compat if original was not wav
+	srcData, err := os.ReadFile(srcPath)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dst, srcData, 0o644); err != nil {
+		return "", err
+	}
+	logf("voice: persisted sample to %s", dst)
+	return dst, nil
 }
 
 func loadConfig(opts Options) (*config.Config, error) {

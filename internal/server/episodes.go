@@ -1,8 +1,10 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,9 +20,10 @@ func (s *Server) handleCreateEpisode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 405, "method not allowed")
 		return
 	}
-	var req CreateEpisodeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, 400, fmt.Sprintf("invalid JSON: %v", err))
+	// Parse request – supports both application/json and multipart/form-data (for voice upload from the WebUI).
+	req, voiceData, voiceText, err := s.parseCreateRequest(r)
+	if err != nil {
+		writeError(w, 400, err.Error())
 		return
 	}
 	req.Topic = strings.TrimSpace(req.Topic)
@@ -28,6 +31,43 @@ func (s *Server) handleCreateEpisode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "topic is required")
 		return
 	}
+	// Normalize voice aliases
+	if req.VoiceSampleB64 == "" && req.SpeakerRefB64 != "" {
+		req.VoiceSampleB64 = req.SpeakerRefB64
+	}
+	if req.VoiceSampleText == "" && req.SpeakerRefText != "" {
+		req.VoiceSampleText = req.SpeakerRefText
+	}
+	// If voice was sent as base64 inside JSON and not via multipart file, decode it now.
+	if len(voiceData) == 0 && req.VoiceSampleB64 != "" {
+		decoded, err := base64.StdEncoding.DecodeString(req.VoiceSampleB64)
+		if err != nil {
+			if decoded2, err2 := base64.URLEncoding.DecodeString(req.VoiceSampleB64); err2 == nil {
+				voiceData = decoded2
+			} else {
+				writeErrorf(w, 400, "invalid voice_sample_b64: %v", err)
+				return
+			}
+		} else {
+			voiceData = decoded
+		}
+		if voiceText == "" {
+			voiceText = req.VoiceSampleText
+		}
+	}
+	// Prefer explicit voiceText from multipart/form parsing
+	if voiceText != "" {
+		req.VoiceSampleText = voiceText
+	}
+	if len(voiceData) > 0 {
+		if err := validateVoiceData(voiceData); err != nil {
+			writeErrorf(w, 400, "voice sample invalid: %v", err)
+			return
+		}
+	}
+	// Clear base64 from request before queuing (avoid bloating job store with large blobs)
+	req.VoiceSampleB64 = ""
+	req.SpeakerRefB64 = ""
 	if req.UpdatePhase != "" {
 		if err := episode.ValidateUpdatePhase(req.UpdatePhase); err != nil {
 			writeError(w, 400, err.Error())
@@ -75,6 +115,26 @@ func (s *Server) handleCreateEpisode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	job := s.jobs.NewJob(req, episodeID, promptHash, episodeDir)
+	// Persist voice sample if provided – name file after job ID so concurrent uploads do not clash.
+	if len(voiceData) > 0 {
+		ext := ".wav"
+		if len(voiceData) >= 3 && string(voiceData[0:3]) == "ID3" {
+			ext = ".mp3"
+		}
+		voicePath, err := s.saveVoiceSample(job.ID, voiceData, ext)
+		if err != nil {
+			writeErrorf(w, 400, "voice sample: %v", err)
+			return
+		}
+		s.jobs.SetVoiceSample(job.ID, voicePath, req.VoiceSampleText)
+		// The stored job and our local pointer are the same object, but update local
+		// fields explicitly for the immediate runEpisodeJob call (SetVoiceSample updated
+		// the stored copy via lock, but our local `job` pointer also reflects it because
+		// it points to the same struct; we set explicitly for clarity).
+		job.VoiceSamplePath = voicePath
+		job.VoiceSampleText = req.VoiceSampleText
+		job.HasVoiceSample = true
+	}
 	s.runEpisodeJob(job)
 
 	resp := CreateEpisodeResponse{
@@ -412,4 +472,106 @@ func (s *Server) handleGetJobLogs(w http.ResponseWriter, r *http.Request) {
 		"logs":   job.Logs,
 		"status": job.Status,
 	})
+}
+
+// parseCreateRequest decodes POST /api/episodes from either JSON or multipart/form-data.
+// For multipart it extracts the voice sample file (if any) and normalizes docs/flags.
+func (s *Server) parseCreateRequest(r *http.Request) (CreateEpisodeRequest, []byte, string, error) {
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		// Limit total request size to 12 MB (voice 10 MB + metadata)
+		r.Body = http.MaxBytesReader(nil, r.Body, 20<<20)
+		if err := r.ParseMultipartForm(20 << 20); err != nil {
+			return CreateEpisodeRequest{}, nil, "", fmt.Errorf("parse multipart: %v", err)
+		}
+		// Topic (required)
+		req := CreateEpisodeRequest{
+			Topic:         r.FormValue("topic"),
+			UpdatePhase:   r.FormValue("update_phase"),
+			VoiceSampleText: r.FormValue("voice_sample_text"),
+		}
+		if req.VoiceSampleText == "" {
+			req.VoiceSampleText = r.FormValue("speaker_ref_text")
+		}
+		// Docs: support repeated "docs" fields and JSON array in "docs" or "docs_json"
+		req.Docs = parseDocsFromForm(r)
+		// Flags
+		req.DryRun = parseBoolForm(r.FormValue("dry_run"))
+		req.Mock = parseBoolForm(r.FormValue("mock"))
+		req.Force = parseBoolForm(r.FormValue("force"))
+		req.ForceRender = parseBoolForm(r.FormValue("force_render"))
+		// Also support voice_sample_b64 as form field for clients that cannot send file
+		if b64 := r.FormValue("voice_sample_b64"); b64 != "" {
+			req.VoiceSampleB64 = b64
+		} else if b64 := r.FormValue("speaker_ref_b64"); b64 != "" {
+			req.SpeakerRefB64 = b64
+		}
+		// Voice file: prefer "voice_sample", fallback "voice_sample_file", "speaker_ref", "file"
+		var voiceData []byte
+		for _, key := range []string{"voice_sample", "voice_sample_file", "speaker_ref", "file"} {
+			if file, _, err := r.FormFile(key); err == nil {
+				data, err := io.ReadAll(io.LimitReader(file, maxVoiceBytes+1))
+				file.Close()
+				if err != nil {
+					return CreateEpisodeRequest{}, nil, "", fmt.Errorf("read voice sample: %v", err)
+				}
+				if len(data) > maxVoiceBytes {
+					return CreateEpisodeRequest{}, nil, "", fmt.Errorf("voice sample too large")
+				}
+				voiceData = data
+				break
+			}
+		}
+		return req, voiceData, req.VoiceSampleText, nil
+	}
+	// JSON path – 20 MB to allow base64 overhead (10 MB raw → ~13.3 MB base64)
+	r.Body = http.MaxBytesReader(nil, r.Body, 20<<20)
+	limited := io.LimitReader(r.Body, 20<<20)
+	var req CreateEpisodeRequest
+	if err := json.NewDecoder(limited).Decode(&req); err != nil {
+		return CreateEpisodeRequest{}, nil, "", fmt.Errorf("invalid JSON: %v", err)
+	}
+	// For JSON, voice data will be decoded later from base64 field; return empty for now
+	return req, nil, req.VoiceSampleText, nil
+}
+
+func parseDocsFromForm(r *http.Request) []string {
+	// Prefer explicit repeated fields: r.Form["docs"]
+	if vals, ok := r.Form["docs"]; ok && len(vals) > 0 {
+		// If single value looks like JSON array, decode it
+		if len(vals) == 1 && strings.HasPrefix(strings.TrimSpace(vals[0]), "[") {
+			var arr []string
+			if err := json.Unmarshal([]byte(vals[0]), &arr); err == nil {
+				return arr
+			}
+		}
+		// Filter empty
+		var out []string
+		for _, v := range vals {
+			if strings.TrimSpace(v) != "" {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	// Also check "docs_json" or "docs[]"
+	for _, key := range []string{"docs_json", "docs[]"} {
+		if v := r.FormValue(key); v != "" {
+			if strings.HasPrefix(strings.TrimSpace(v), "[") {
+				var arr []string
+				if err := json.Unmarshal([]byte(v), &arr); err == nil {
+					return arr
+				}
+			}
+			if v != "" {
+				return []string{v}
+			}
+		}
+	}
+	return nil
+}
+
+func parseBoolForm(v string) bool {
+	v = strings.TrimSpace(strings.ToLower(v))
+	return v == "true" || v == "1" || v == "on" || v == "yes" || v == "checked"
 }

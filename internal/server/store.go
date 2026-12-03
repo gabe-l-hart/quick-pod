@@ -133,6 +133,27 @@ func metaToSummary(meta map[string]any, dir, dirName string) EpisodeSummary {
 			}
 		}
 	}
+	// Voice sample provenance: check for voice-sample file or meta reference
+	for _, vf := range []string{"voice-sample.wav", "voice-sample.mp3", "voice.wav", "voice-reference.wav"} {
+		if _, err := os.Stat(filepath.Join(dir, vf)); err == nil {
+			s.HasVoiceSample = true
+			s.VoiceFormat = strings.TrimPrefix(filepath.Ext(vf), ".")
+			break
+		}
+	}
+	if !s.HasVoiceSample {
+		if audio, ok := meta["audio"].(map[string]any); ok {
+			if ref, ok := audio["speaker_ref"].(string); ok && ref != "" {
+				if _, err := os.Stat(ref); err == nil {
+					s.HasVoiceSample = true
+					s.VoiceFormat = strings.TrimPrefix(filepath.Ext(ref), ".")
+				} else if _, err := os.Stat(filepath.Join(dir, filepath.Base(ref))); err == nil {
+					s.HasVoiceSample = true
+					s.VoiceFormat = strings.TrimPrefix(filepath.Ext(ref), ".")
+				}
+			}
+		}
+	}
 	return s
 }
 

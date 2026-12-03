@@ -155,6 +155,18 @@ func (m *JobManager) SetCompleted(id string) {
 	}
 }
 
+// SetVoiceSample stores the voice sample path for a job.
+func (m *JobManager) SetVoiceSample(id, path, text string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if j, ok := m.jobs[id]; ok {
+		j.VoiceSamplePath = path
+		j.VoiceSampleText = text
+		j.HasVoiceSample = path != ""
+		j.UpdatedAt = time.Now()
+	}
+}
+
 // newJobID returns a random hex ID.
 func newJobID() string {
 	var b [16]byte

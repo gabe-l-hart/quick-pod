@@ -45,6 +45,8 @@ func main() {
 		serve      bool
 		serveAddr  string
 		serveWeb   bool
+		voiceSamplePath string
+		voiceSampleText string
 	)
 	var docs stringSlice
 	flag.StringVar(&configPath, "config", "", "path to the config file (default: $QUICK_POD_HOME/podcasts.yaml, or "+"~/Library/Application Support/quick-pod/podcasts.yaml on macOS)")
@@ -60,6 +62,8 @@ func main() {
 	flag.BoolVar(&version, "version", false, "print version and exit")
 	flag.BoolVar(&serve, "serve", false, "run as REST server instead of CLI (see --addr)")
 	flag.StringVar(&serveAddr, "addr", "", "listen address for --serve (overrides server.addr in config, default :8080)")
+	flag.StringVar(&voiceSamplePath, "voice", "", "path to WAV/MP3 file for voice cloning (overrides tts.speaker_ref, max 30s)")
+	flag.StringVar(&voiceSampleText, "voice-text", "", "transcript of the voice sample for ICL mode (optional)")
 	flag.BoolVar(&serveWeb, "web", false, "enable web UI (also server.enable_web in config)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "podcast — research-driven podcast script → audio\n\n")
@@ -91,18 +95,20 @@ func main() {
 	}
 
 	opts := cli.Options{
-		ConfigPath:  configPath,
-		Topic:       topic,
-		Docs:        docs,
-		OutDir:      outDir,
-		DryRun:      dryRun,
-		Mock:        mock,
-		ForceRender: forceRender,
-		Force:       force,
-		UpdatePhase: updatePhase,
-		Verbose:     verbose,
-		Version:     version,
-		Stdout:      os.Stdout,
+		ConfigPath:      configPath,
+		Topic:           topic,
+		Docs:            docs,
+		OutDir:          outDir,
+		DryRun:          dryRun,
+		Mock:            mock,
+		ForceRender:     forceRender,
+		Force:           force,
+		UpdatePhase:     updatePhase,
+		Verbose:         verbose,
+		Version:         version,
+		VoiceSamplePath: voiceSamplePath,
+		VoiceSampleText: voiceSampleText,
+		Stdout:          os.Stdout,
 	}
 
 	ctx := context.Background()

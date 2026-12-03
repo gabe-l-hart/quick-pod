@@ -700,10 +700,23 @@ dialog::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(4px); }
   box-shadow: 0 1px 0 var(--border);
 }
 
+/* Voice sample */
+.voice-box { gap: 10px; }
+.voice-modes { display:flex; gap:8px; flex-wrap:wrap; }
+.radio-card { transition: border-color .15s, background .15s, box-shadow .15s; }
+.radio-card:hover { border-color: var(--accent-ring) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-ring) 20%, transparent); }
+.radio-card input { accent-color: var(--accent); }
+.voice-panel { animation: fadeIn .2s ease; }
+@keyframes fadeIn { from { opacity:0; transform: translateY(4px) } to { opacity:1; transform: none } }
+.voice-preview-row .btn[disabled] { opacity:.6; cursor:wait; }
+#record-canvas { background: var(--bg); }
+#record-level { background: var(--border); }
+
 @media (max-width: 560px) {
   .header-inner { padding: 10px 14px; }
   .search-input { width: 140px; }
   .container { padding: 14px; }
   .catalog { grid-template-columns: 1fr; }
   .meta-row { grid-template-columns: 1fr; }
+  .voice-modes { flex-direction: column; }
 }
