@@ -18,6 +18,7 @@ import (
 	"github.com/gabe-l-hart/podcasts/internal/decision"
 	"github.com/gabe-l-hart/podcasts/internal/documents"
 	"github.com/gabe-l-hart/podcasts/internal/episode"
+	"github.com/gabe-l-hart/podcasts/internal/home"
 	"github.com/gabe-l-hart/podcasts/internal/llm"
 	"github.com/gabe-l-hart/podcasts/internal/mock"
 	"github.com/gabe-l-hart/podcasts/internal/pipeline"
@@ -71,11 +72,17 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 	outDir := opts.OutDir
 	if outDir == "" {
 		outDir = cfg.Paths.OutputDir
+		if outDir == "" {
+			outDir = home.OutputDir()
+		}
 	}
+	outDir = home.ExpandPath(outDir)
 	episodeID := episode.EpisodeID(opts.Topic)
 	promptHash := episode.PromptHash(opts.Topic)
 	slug := config.Slug(opts.Topic) // retained for meta.json backwards compat
 	episodeDir := filepath.Join(outDir, episodeID)
+	logf("home: %s", home.Dir())
+	logf("output: %s", outDir)
 
 	// ---- conflict detection ----
 	existingDir, existingInfo, err := episode.FindExisting(outDir, opts.Topic)
@@ -373,14 +380,21 @@ func loadConfig(opts Options) (*config.Config, error) {
 		cfg.Search.Provider = "none"
 		cfg.Pipeline.MaxIterations = 3
 		cfg.Pipeline.MinWords = -1 // mock scripts are ~55 words; length gate is meaningless here
+		// Ensure mock still respects home for output defaults if needed
+		if cfg.Paths.OutputDir == "" {
+			cfg.Paths.OutputDir = home.OutputDir()
+		}
 		return cfg, nil
 	}
 	path := opts.ConfigPath
 	if path == "" {
 		path = defaultConfigPath()
 	}
+	if path != "" {
+		path = home.ExpandPath(path)
+	}
 	if !fileExists(path) {
-		return nil, fmt.Errorf("config file not found: %s (pass --config, or create one — see examples/podcasts.yaml)", path)
+		return nil, fmt.Errorf("config file not found: %s (pass --config, or create one — see examples/podcasts.yaml; default home is %s)", path, home.Dir())
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
@@ -390,12 +404,14 @@ func loadConfig(opts Options) (*config.Config, error) {
 }
 
 func defaultConfigPath() string {
-	for _, p := range []string{"podcasts.yaml", filepath.Join(os.Getenv("HOME"), ".config", "podcasts", "podcasts.yaml")} {
+	for _, p := range home.ConfigSearchPaths() {
 		if p != "" && fileExists(p) {
 			return p
 		}
 	}
-	return "podcasts.yaml"
+	// No existing config found; return the preferred home location
+	// so the error message points users to the right place.
+	return home.ConfigPath()
 }
 
 func fileExists(p string) bool {

@@ -71,9 +71,12 @@ pipeline:
   time_budget: "10m"                       # global wall-clock cap
 
 # ---------- PATHS ----------
+# All paths default to inside $QUICK_POD_HOME (which defaults to the
+# platform app data dir, e.g. ~/Library/Application Support/quick-pod on macOS).
+# Override here or with --out / --config. Relative paths are resolved from cwd.
 paths:
-  output_dir: "out"
-  cache_dir: ""                            # optional (reserved for future use)
+  output_dir: ""  # default: $QUICK_POD_HOME/out
+  cache_dir: ""   # default: $QUICK_POD_HOME/cache (optional)
 
 # ---------- PROMPTS (optional) ----------
 # Override any baked-in prompt. Priority: inline > file > default.
