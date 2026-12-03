@@ -461,7 +461,7 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 		client.SpeakerRefText = cfg.TTS.SpeakerRefText
 		logf("tts: using speaker reference %s (%d bytes)", cfg.TTS.SpeakerRef, len(refBytes))
 	} else {
-		logf("tts: no speaker reference configured (tts.speaker_ref) — chunks will be rendered with a different voice each time")
+		logf("tts: no speaker reference configured (tts.speaker_ref) — will clone voice from first chunk for subsequent chunks")
 	}
 
 	if err := os.MkdirAll(episodeDir, 0o755); err != nil {
@@ -486,17 +486,37 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 		queue = append(queue, tts.Chunks(seg.Text, maxChars)...)
 	}
 
+	// If no pre-configured voice is set, use the first rendered chunk as
+	// the clone sample for all subsequent chunks. This pins the voice to
+	// the first chunk's timbre instead of letting each request be rendered
+	// with a differently-seeded random speaker.
+	var selfCloneRef []byte
+	var selfCloneText string
+	useSelfClone := cfg.TTS.SpeakerRef == ""
+
 	parts := make([][]byte, 0, len(queue))
 	for i, chunk := range queue {
 		if ctx.Err() != nil {
 			return "", "", 0, 0, ctx.Err()
 		}
 		logf("tts: chunk %d/%d (%d chars)", i+1, len(queue), len(chunk))
+		if useSelfClone && selfCloneRef != nil {
+			client.SpeakerRef = selfCloneRef
+			client.SpeakerRefText = selfCloneText
+		}
 		audioBytes, err := synthVerified(ctx, client, chunk, wpm, format, 0, logf)
 		if err != nil {
 			return "", "", 0, 0, fmt.Errorf("chunk %d: %w", i+1, err)
 		}
 		parts = append(parts, audioBytes)
+		if useSelfClone && selfCloneRef == nil {
+			selfCloneRef = make([]byte, len(audioBytes))
+			copy(selfCloneRef, audioBytes)
+			selfCloneText = chunk
+			if len(queue) > 1 {
+				logf("tts: captured first chunk as speaker reference (%d bytes) for self-cloning", len(selfCloneRef))
+			}
+		}
 	}
 
 	outPath := filepath.Join(episodeDir, "audio."+format)

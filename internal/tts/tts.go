@@ -62,6 +62,7 @@ func (c *Client) Synthesize(ctx context.Context, text string) ([]byte, error) {
 	if text == "" {
 		return nil, fmt.Errorf("tts: empty text")
 	}
+	hadRef := len(c.SpeakerRef) > 0
 	reqBody := map[string]any{
 		"model":           c.Model,
 		"input":           text,
@@ -107,6 +108,13 @@ func (c *Client) Synthesize(ctx context.Context, text string) ([]byte, error) {
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("tts: empty audio response")
+	}
+	// If no voice was pre-configured, pin the voice to the first successful
+	// render. Subsequent chunks then clone that voice instead of getting a
+	// differently-seeded random speaker each time.
+	if !hadRef {
+		c.SpeakerRef = append([]byte(nil), out...)
+		c.SpeakerRefText = text
 	}
 	return out, nil
 }
