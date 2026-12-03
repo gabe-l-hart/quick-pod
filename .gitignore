@@ -1,5 +1,6 @@
 # build outputs
 /quick-pod
+/quick-pod-server
 /out/
 /.podcasts-cache/
 

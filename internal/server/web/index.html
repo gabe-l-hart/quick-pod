@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>quick-pod — episodes</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23ea580c'/><path d='M9 15a7 7 0 0 1 14 0' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round'/><circle cx='16' cy='15' r='2.8' fill='white'/><path d='M16 18v5' stroke='white' stroke-width='2' stroke-linecap='round'/></svg>">
+</head>
+<body>
+
+<header class="header">
+  <div class="header-inner">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a5 5 0 0 0-5 5v4a5 5 0 0 0 10 0V8a5 5 0 0 0-5-5z"/><path d="M19 10a7 7 0 0 1-14 0"/><path d="M12 17v4"/><path d="M8 21h8"/></svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">quick-pod</div>
+        <div class="brand-sub">research-driven podcast generator · <span id="health-text">checking…</span></div>
+      </div>
+      <span id="health-dot" class="status-dot" title="health"></span>
+    </div>
+
+    <div class="header-actions">
+      <label class="search-wrap" aria-label="Search episodes">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/></svg>
+        <input id="search" class="search-input" placeholder="Search topic or ID… (/)" autocomplete="off" spellcheck="false">
+      </label>
+      <button id="new-btn" class="btn btn-primary">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>
+        New Episode <span class="kbd" style="margin-left:4px;opacity:.8">n</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <!-- Jobs running strip -->
+  <div id="jobs-strip" hidden style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"></div>
+
+  <!-- Create panel -->
+  <section class="create-panel" id="create-panel">
+    <div class="create-panel-head" id="toggle-create">
+      <div>
+        <h2>
+          <span style="width:28px;height:28px;border-radius:8px;background:var(--accent-light);color:var(--accent);display:grid;place-items:center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></span>
+          Create new episode
+          <span style="font-weight:400;color:var(--text-muted);font-size:12px">POST /api/episodes</span>
+        </h2>
+        <p>Topic maps directly to <code>--topic</code> · docs to <code>--docs</code> · dry_run/mock/force flags mirror CLI.</p>
+      </div>
+      <span class="chev" style="transition:transform .2s;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;border:1px solid var(--border);background:var(--bg)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg></span>
+    </div>
+
+    <div id="create-body" class="create-panel-body hidden">
+      <form id="create-form">
+        <div class="form-grid">
+          <div class="field wide">
+            <label for="topic">Topic <span class="req">*</span></label>
+            <textarea id="topic" class="textarea" placeholder="e.g. the neuroscience of memory consolidation during sleep — mechanisms, recent evidence, open questions" required rows="3"></textarea>
+            <div class="hint">This is <code>--topic</code>. The episode ID is a hash of the normalized prompt, so re-submitting the same topic hits the same directory unless <code>force</code> is set.</div>
+          </div>
+
+          <div class="field wide">
+            <label>Source docs <span style="text-transform:none;font-weight:400;letter-spacing:0">— maps to <code>--docs</code> repeatable</span></label>
+            <div id="docs-list" class="docs-list"></div>
+            <button type="button" id="add-doc" class="btn btn-ghost btn-sm" style="margin-top:8px">+ Add document</button>
+            <div class="hint">Local paths, URLs, or arXiv IDs (e.g. <code>1706.03762</code>). Empty rows are ignored.</div>
+          </div>
+
+          <div class="field">
+            <label for="update_phase">Update phase <span style="text-transform:none;font-weight:400;letter-spacing:0">(<code>--update</code>)</span></label>
+            <select id="update_phase" class="select">
+              <option value="">— create new —</option>
+              <option value="research">research</option>
+              <option value="script">script</option>
+              <option value="render">render</option>
+            </select>
+            <div class="hint">Re-uses a prior episode’s artifacts for one phase.</div>
+          </div>
+
+          <div class="field">
+            <label>Flags</label>
+            <div class="toggles">
+              <label class="toggle"><input type="checkbox" id="mock" checked> <span><code>mock</code> — deterministic offline LLM</span></label>
+              <label class="toggle"><input type="checkbox" id="dry_run"> <span><code>dry_run</code> — skip TTS</span></label>
+              <label class="toggle"><input type="checkbox" id="force"> <span><code>force</code> — overwrite same hash</span></label>
+              <label class="toggle"><input type="checkbox" id="force_render"> <span><code>force_render</code> — render on FAIL</span></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" id="create-btn" class="btn btn-primary">Create episode</button>
+          <button type="button" id="cancel-create" class="btn btn-ghost">Cancel</button>
+          <span id="create-hint" class="hint" style="margin-left:8px"></span>
+          <span style="margin-left:auto;font-size:12px;color:var(--text-faint)">Press <span class="kbd">⌘↵</span> to submit</span>
+        </div>
+      </form>
+
+      <!-- Job tracker (shown after submit) -->
+      <div id="job-card" class="job-card" hidden>
+        <div class="job-head">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <strong id="job-title" style="font-size:13px">Job</strong>
+            <span id="job-status" class="job-status pending">pending</span>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button id="job-view" class="btn btn-ghost btn-sm">Refresh catalog</button>
+            <button id="job-close" class="btn btn-ghost btn-sm">Dismiss</button>
+          </div>
+        </div>
+        <div class="log-wrap">
+          <div id="job-logs" class="job-logs" tabindex="0" aria-label="Job logs" aria-live="polite"></div>
+          <button id="log-jump" class="log-jump" hidden type="button" title="Jump to bottom — new output arrived">↓ New logs — jump to bottom</button>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted)">Polling <code>/api/jobs/{id}</code> every ~1s · logs are from <code>cli.Run</code> stdout. Auto-scroll pauses while you scroll up.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Stats -->
+  <section class="stats-bar" aria-label="Catalog stats">
+    <div class="stat">
+      <div class="stat-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>
+      <div><div class="stat-value" id="stat-total">—</div><div class="stat-label">Episodes</div></div>
+    </div>
+    <div class="stat">
+      <div class="stat-icon" style="background:#eff6ff;color:#1d4ed8"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.08"/><path d="M19.07 5.93a9 9 0 0 1 0 13.14"/></svg></div>
+      <div><div class="stat-value" id="stat-audio">—</div><div class="stat-label">With audio</div></div>
+    </div>
+    <div class="stat">
+      <div class="stat-icon" style="background:var(--success-bg);color:var(--success)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></div>
+      <div><div class="stat-value" id="stat-pass">—</div><div class="stat-label">Pass rate</div></div>
+    </div>
+    <div class="stat">
+      <div class="stat-icon" style="background:#fef3c7;color:#b45309"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div>
+      <div><div class="stat-value" id="stat-jobs">—</div><div class="stat-label">Running jobs</div></div>
+    </div>
+  </section>
+
+  <!-- Controls -->
+  <div class="controls">
+    <div class="controls-left">
+      <span style="font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted)">Filter</span>
+      <select id="filter-audio" class="select-sm">
+        <option value="all">All episodes</option>
+        <option value="with">With audio</option>
+        <option value="without">Without audio</option>
+      </select>
+      <select id="sort" class="select-sm">
+        <option value="newest">Newest first</option>
+        <option value="oldest">Oldest first</option>
+        <option value="words">Most words</option>
+        <option value="duration">Longest audio</option>
+      </select>
+    </div>
+    <div class="controls-right">
+      <span id="count-label" style="font-size:13px;color:var(--text-muted)">—</span>
+      <button id="refresh" class="btn btn-ghost btn-sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v7h-7"/></svg> Refresh</button>
+    </div>
+  </div>
+
+  <!-- Catalog -->
+  <section id="catalog" class="catalog" aria-live="polite"></section>
+  <div id="empty" class="empty" hidden></div>
+
+</main>
+
+<!-- Detail dialog -->
+<dialog id="detail-dlg">
+  <div class="dialog-head">
+    <div style="min-width:0">
+      <h2 id="detail-title">Episode</h2>
+      <p id="detail-sub"></p>
+    </div>
+    <button id="detail-close" class="btn btn-ghost btn-icon" aria-label="Close">×</button>
+  </div>
+  <div class="tabs" role="tablist">
+    <button class="tab active" data-tab="overview" role="tab">Overview</button>
+    <button class="tab" data-tab="script" role="tab">Script</button>
+    <button class="tab" data-tab="research" role="tab">Research</button>
+    <button class="tab" data-tab="critique" role="tab">Critique</button>
+    <button class="tab" data-tab="iterations" role="tab">Iterations</button>
+  </div>
+  <div class="dialog-body">
+    <div id="detail-panel-overview" class="tab-panel"></div>
+    <div id="detail-panel-script" class="tab-panel" hidden></div>
+    <div id="detail-panel-research" class="tab-panel" hidden></div>
+    <div id="detail-panel-critique" class="tab-panel" hidden></div>
+    <div id="detail-panel-iterations" class="tab-panel" hidden></div>
+  </div>
+</dialog>
+
+<div id="toast-wrap" class="toast-wrap" aria-live="polite"></div>
+
+<footer class="footer">
+  <div>quick-pod web UI · API: <a href="/api">/api</a> · health: <a href="/health">/health</a> · episodes: <a href="/api/episodes">/api/episodes</a></div>
+  <div style="margin-top:6px">Serve with <code>quick-pod --serve --web</code> or <code>quick-pod-server --web</code> · config <code>server.enable_web: true</code> · <span class="kbd">n</span> new · <span class="kbd">/</span> search · <span class="kbd">esc</span> close</div>
+</footer>
+
+<script src="/app.js" defer></script>
+</body>
+</html>
