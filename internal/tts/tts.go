@@ -50,7 +50,20 @@ func New(baseURL, apiKey, model, voice, format string, speed float64, verbose bo
 	if speed == 0 {
 		speed = 1.0
 	}
-	return &Client{BaseURL: baseURL, APIKey: apiKey, Model: model, Voice: voice, Format: format, Speed: speed, HTTP: &http.Client{Timeout: 5 * time.Minute}, Verbose: verbose}
+	return &Client{BaseURL: baseURL, APIKey: apiKey, Model: model, Voice: voice, Format: format, Speed: speed, HTTP: &http.Client{Timeout: 10 * time.Minute}, Verbose: verbose}
+}
+
+// NewWithTimeout is like New but allows overriding the HTTP client timeout.
+// An empty timeout string leaves the default (10m). A duration string like "5m"
+// is parsed; invalid values fall back to the default.
+func NewWithTimeout(baseURL, apiKey, model, voice, format string, speed float64, timeout string, verbose bool) *Client {
+	c := New(baseURL, apiKey, model, voice, format, speed, verbose)
+	if timeout != "" {
+		if d, err := time.ParseDuration(timeout); err == nil && d > 0 {
+			c.HTTP = &http.Client{Timeout: d}
+		}
+	}
+	return c
 }
 
 // Clone returns a shallow copy of the client with its SpeakerRef bytes
@@ -139,7 +152,7 @@ func (c *Client) httpClient() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{Timeout: 5 * time.Minute}
+	return &http.Client{Timeout: 10 * time.Minute}
 }
 
 // DefaultMaxChars is the fallback per-request input cap used when a caller

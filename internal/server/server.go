@@ -314,7 +314,14 @@ func (s *Server) runEpisodeJob(job *Job) {
 		// will reload config from disk. To support mock jobs without a config
 		// file on disk, we handle mock specially.
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		// Job timeout must comfortably exceed the pipeline time_budget (default
+		// 10m) plus TTS rendering (large episodes: 4165 words ~ 28 min audio,
+		// ~80 chunks at batch 4 can take 10-15 min). 30m was too tight and
+		// produced "context deadline exceeded" on chunk 72 of a 27-min episode.
+		// 60m gives headroom for slow hardware or long episodes while still
+		// bounding runaway jobs. It is intentionally longer than the HTTP
+		// server's WriteTimeout – the handler already returned 202.
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 		defer cancel()
 
 		// For mock jobs, we can bypass config file requirement; cli.Run

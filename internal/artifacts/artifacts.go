@@ -34,6 +34,9 @@ type Options struct {
 }
 
 // Write writes the episode artifacts into dir and returns the paths written.
+// It is careful to never delete or truncate files outside dir, and to use
+// atomic renames for meta.json so a crash or concurrent failure does not
+// leave the library in a corrupted state that would appear as "cleared".
 func Write(dir string, opts Options) ([]string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -172,7 +175,7 @@ func Write(dir string, opts Options) ([]string, error) {
 		"audio":           audioMeta(opts),
 	}
 	metaPath := filepath.Join(dir, "meta.json")
-	if err := writeJSON(metaPath, meta); err != nil {
+	if err := writeJSONAtomic(metaPath, meta); err != nil {
 		return nil, err
 	}
 	written = append(written, metaPath)
@@ -203,4 +206,39 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	return os.WriteFile(path, raw, 0o644)
+}
+
+// writeJSONAtomic writes JSON to path atomically via a temp file + rename.
+// This ensures that a failure mid-write (e.g. audio timeout crash after
+// script but before meta) does not leave a zero-byte or corrupt meta.json
+// that would cause scanEpisodes to skip the episode and appear as "cleared".
+func writeJSONAtomic(path string, v any) error {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(path)+"-*.json")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o644); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }

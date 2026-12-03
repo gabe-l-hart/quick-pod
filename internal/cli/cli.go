@@ -555,7 +555,15 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 		return "", "", 0, 0, fmt.Errorf("script has no segments")
 	}
 
-	client := tts.New(cfg.TTS.BaseURL, cfg.TTS.APIKey, cfg.TTS.Model, cfg.TTS.Voice, cfg.TTS.Format, cfg.TTS.Speed, verbose)
+	// Honor per-request TTS timeout from config (default 10m). This is the
+	// HTTP client timeout for each chunk; it is distinct from the overall job
+	// context deadline. A generous default avoids spurious failures on slow
+	// local hardware or long episodes.
+	ttsTimeout := cfg.TTS.Timeout
+	if ttsTimeout == "" {
+		ttsTimeout = "10m"
+	}
+	client := tts.NewWithTimeout(cfg.TTS.BaseURL, cfg.TTS.APIKey, cfg.TTS.Model, cfg.TTS.Voice, cfg.TTS.Format, cfg.TTS.Speed, ttsTimeout, verbose)
 
 	if cfg.TTS.SpeakerRef != "" {
 		refBytes, err := os.ReadFile(cfg.TTS.SpeakerRef)
@@ -785,7 +793,7 @@ func synthesizeParallel(ctx context.Context, baseClient *tts.Client, chunks []st
 // what the text should produce, the chunk is split and re-rendered at half
 // size, recursively.
 func synthVerified(ctx context.Context, client *tts.Client, text string, wpm int, format string, depth int, logf func(string, ...any)) ([]byte, error) {
-	audioBytes, err := synthWithRetry(ctx, client, text)
+	audioBytes, err := synthWithRetry(ctx, client, text, logf)
 	if err != nil {
 		return nil, err
 	}
@@ -834,24 +842,96 @@ func maxInt(a, b int) int {
 	return b
 }
 
-func synthWithRetry(ctx context.Context, client *tts.Client, text string) ([]byte, error) {
+func synthWithRetry(ctx context.Context, client *tts.Client, text string, logf func(string, ...any)) ([]byte, error) {
+	// Retry semantics are critical for long episodes (70+ chunks). A single
+	// transient timeout or 500 from the TTS server must not fail the entire
+	// 30-minute job. We retry up to synthMaxAttempts with exponential
+	// backoff, but abort immediately for non-retriable client errors (400,
+	// empty text) and when the parent context is already done.
+	const synthMaxAttempts = 5
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < synthMaxAttempts; attempt++ {
 		if attempt > 0 {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+				backoff := 250 * time.Millisecond * time.Duration(1<<uint(attempt-1))
+			if backoff > 8*time.Second {
+				backoff = 8 * time.Second
+			}
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(time.Duration(attempt) * time.Second):
+			case <-time.After(backoff):
 			}
 		}
-		audioBytes, err := client.Synthesize(ctx, text)
-		if err != nil {
-			lastErr = err
-			continue
+		// Per-attempt deadline: cap each synthesize at 3 minutes if the parent
+		// has no deadline or a very distant one, so a stuck request does not
+		// permanently block the parallel pool. If the parent deadline is sooner,
+		// we honour it.
+		attemptCtx := ctx
+		var attemptCancel context.CancelFunc
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := time.Until(deadline)
+			if remaining > 3*time.Minute {
+				attemptCtx, attemptCancel = context.WithTimeout(ctx, 3*time.Minute)
+			}
+		} else {
+			attemptCtx, attemptCancel = context.WithTimeout(ctx, 5*time.Minute)
 		}
-		return audioBytes, nil
+		audioBytes, err := client.Synthesize(attemptCtx, text)
+		if attemptCancel != nil {
+			attemptCancel()
+		}
+		if err == nil {
+			return audioBytes, nil
+		}
+		lastErr = err
+		if !isRetriableTTSError(err) {
+			return nil, err
+		}
+		if logf != nil && attempt+1 < synthMaxAttempts {
+			backoff := 250 * time.Millisecond * time.Duration(1<<uint(attempt))
+			if backoff > 8*time.Second {
+				backoff = 8 * time.Second
+			}
+			logf("tts: retry %d/%d for chunk (%d chars) after error: %v (backoff %v)", attempt+1, synthMaxAttempts-1, len(text), err, backoff)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 	}
 	return nil, lastErr
+}
+
+// isRetriableTTSError returns true for transient TTS failures that are worth
+// retrying. We retry context deadline exceeded (server overload), network
+// errors, and 5xx/429. We do not retry 400-level client errors or empty text.
+func isRetriableTTSError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	// Non-retriable: bad request, empty inputs.
+	if strings.Contains(s, "HTTP 400") || strings.Contains(s, "HTTP 401") || strings.Contains(s, "HTTP 403") || strings.Contains(s, "HTTP 404") {
+		return false
+	}
+	if strings.Contains(s, "empty text") || strings.Contains(s, "base_url is empty") {
+		return false
+	}
+	// Retriable: deadline, timeout, 5xx, 429, network failures, context.
+	if strings.Contains(s, "context deadline exceeded") || strings.Contains(s, "context canceled") {
+		return true
+	}
+	if strings.Contains(s, "HTTP 429") || strings.Contains(s, "HTTP 5") {
+		return true
+	}
+	// Default to retriable for timeouts and unknown transient errors.
+	if strings.Contains(s, "timeout") || strings.Contains(s, "connection") || strings.Contains(s, " EOF") {
+		return true
+	}
+	// For safety, retry anything that looks like a server error.
+	return true
 }
 
 func shortURL(u string) string {

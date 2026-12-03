@@ -80,6 +80,13 @@ type TTSConfig struct {
 	// chunk is rendered in isolation to seed the voice clone, and the
 	// remaining chunks are batched at this concurrency.
 	BatchSize int `yaml:"batch_size" json:"batch_size"` // default 4
+	// Timeout is the per-request HTTP timeout for TTS synthesis.
+	// Individual chunks are small but the server may be slow under load;
+	// a generous timeout avoids spurious failures on long episodes.
+	Timeout string `yaml:"timeout" json:"timeout"` // e.g. "5m", default "10m"
+	// Retries is the number of retries for transient TTS failures
+	// (timeouts, 5xx, 429, deadline exceeded). 0 means use the default.
+	Retries int `yaml:"retries" json:"retries"` // default 5
 }
 
 // SearchConfig configures the general (non-arxiv) search provider.
@@ -170,7 +177,7 @@ func Default() *Config {
 			SchemaStyle: "llamacpp",
 		},
 		Search:   SearchConfig{Provider: "none", MaxResults: 8},
-		TTS:      TTSConfig{MaxChars: 500, BatchSize: 4},
+		TTS:      TTSConfig{MaxChars: 500, BatchSize: 4, Timeout: "10m", Retries: 5},
 		Sources:  SourcesConfig{Arxiv: true},
 		Pipeline: PipelineConfig{MaxIterations: 4, TargetMinutes: 20, WordsPerMinute: 150, PassThreshold: 0.8, MaxResearchSteps: 8, TimeBudget: "10m", MaxTargetMinutes: 60},
 		Paths:    PathsConfig{OutputDir: home.OutputDir(), CacheDir: home.CacheDir()},
@@ -270,6 +277,12 @@ func (c *Config) normalize() {
 	if c.TTS.BatchSize == 0 {
 		c.TTS.BatchSize = 4
 	}
+	if c.TTS.Timeout == "" {
+		c.TTS.Timeout = "10m"
+	}
+	if c.TTS.Retries == 0 {
+		c.TTS.Retries = 5
+	}
 	if c.Paths.OutputDir == "" {
 		c.Paths.OutputDir = home.OutputDir()
 	}
@@ -338,6 +351,12 @@ func (c *Config) Validate() error {
 	}
 	if c.TTS.BatchSize < 1 || c.TTS.BatchSize > 32 {
 		return fmt.Errorf("tts.batch_size must be in [1, 32], got %d", c.TTS.BatchSize)
+	}
+	if _, err := time.ParseDuration(c.TTS.Timeout); err != nil {
+		return fmt.Errorf("tts.timeout: %w", err)
+	}
+	if c.TTS.Retries < 0 || c.TTS.Retries > 10 {
+		return fmt.Errorf("tts.retries must be in [0, 10], got %d", c.TTS.Retries)
 	}
 	if c.TTS.SpeakerRef != "" {
 		if _, err := os.Stat(c.TTS.SpeakerRef); err != nil {

@@ -436,6 +436,13 @@ func (s *Server) handleDeleteEpisode(w http.ResponseWriter, r *http.Request) {
 		writeErrorf(w, 404, "episode %q not found", id)
 		return
 	}
+	// Safety: never delete the output root itself or anything outside it.
+	// This guards against a bug in findEpisodeDir returning "/" or outDir
+	// on malformed ids, which would otherwise wipe the entire library.
+	if !isInside(s.outDir, dir) || filepath.Clean(dir) == filepath.Clean(s.outDir) {
+		writeErrorf(w, 500, "refusing to delete %q: resolved path is outside library or is the library root", dir)
+		return
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		writeErrorf(w, 500, "delete: %v", err)
 		return
