@@ -39,6 +39,15 @@ tts:
   voice: "default"                         # model-dependent
   format: "wav"                            # wav | mp3 | ...
   speed: 1.0
+  # max_chars: 500                         # per-request input cap; the local Qwen3-TTS
+                                           # model silently caps rendered audio at ~40s, so
+                                           # stay well under that (cloud OpenAI allows 4096)
+  # speaker_ref: "assets/tts-reference.wav"  # reference clip for voice cloning (<=30s);
+                                           # the Qwen3-TTS Base model has no predefined voices,
+                                           # so without this every chunk is rendered with a
+                                           # differently-seeded random speaker
+  # speaker_ref_text: "The words spoken in the reference clip."  # transcript for ICL mode
+                                           # (optional; speaker embedding works without it)
 
 # ---------- SEARCH / SOURCES ----------
 search:

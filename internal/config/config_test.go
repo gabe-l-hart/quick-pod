@@ -110,3 +110,28 @@ func TestSlug(t *testing.T) {
 		t.Fatalf("slug = %q", slug)
 	}
 }
+
+func TestSpeakerRefValidation(t *testing.T) {
+	cfg := Default()
+	cfg.LLM.BaseURL = "http://x/v1"
+	cfg.LLM.Model = "m"
+	cfg.Critic.LLM.BaseURL = "http://x/v1"
+	cfg.Critic.LLM.Model = "mc"
+	cfg.TTS.BaseURL = "http://x/v1"
+	cfg.TTS.Model = "t"
+	cfg.Sources.Arxiv = true
+	// missing file → error
+	cfg.TTS.SpeakerRef = "/nonexistent/ref.wav"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected error for missing speaker_ref")
+	}
+	// existing file → fine
+	ref := filepath.Join(t.TempDir(), "ref.wav")
+	if err := os.WriteFile(ref, []byte("wav"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.TTS.SpeakerRef = ref
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid speaker_ref: %v", err)
+	}
+}

@@ -17,17 +17,18 @@ import (
 
 // Options carries everything Write needs.
 type Options struct {
-	Topic         string
-	Slug          string
-	Result        *pipeline.Result
-	Config        *config.Config
-	DocsCount     int
-	AudioPath     string
-	AudioFormat   string
-	AudioChunks   int
-	AudioSeconds  float64
-	RenderedAudio bool
-	GeneratedAt   time.Time
+	Topic           string
+	Slug            string
+	Result          *pipeline.Result
+	Config          *config.Config
+	DocsCount       int
+	AudioPath       string
+	AudioFormat     string
+	AudioChunks     int
+	AudioSeconds    float64
+	AudioSpeakerRef string
+	RenderedAudio   bool
+	GeneratedAt     time.Time
 }
 
 // Write writes the episode artifacts into dir and returns the paths written.
@@ -164,13 +165,17 @@ func audioMeta(opts Options) map[string]any {
 	if !opts.RenderedAudio {
 		return map[string]any{"rendered": false}
 	}
-	return map[string]any{
+	m := map[string]any{
 		"rendered":  true,
 		"path":      opts.AudioPath,
 		"format":    opts.AudioFormat,
 		"chunks":    opts.AudioChunks,
 		"seconds":   opts.AudioSeconds,
 	}
+	if opts.AudioSpeakerRef != "" {
+		m["speaker_ref"] = opts.AudioSpeakerRef
+	}
+	return m
 }
 
 func writeJSON(path string, v any) error {

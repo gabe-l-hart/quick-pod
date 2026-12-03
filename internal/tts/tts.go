@@ -5,6 +5,7 @@ package tts
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,8 +25,19 @@ type Client struct {
 	Format  string
 	Speed   float64
 	HTTP    *http.Client
+	// SpeakerRef is an optional reference clip (wav/mp3, <=30s) sent to the
+	// server as speaker_ref_b64 so the voice is pinned to one clone for the
+	// lifetime of this client. The voice-cloning variant of Qwen3-TTS has no
+	// predefined voices, so without a reference every chunk is rendered with
+	// a differently-seeded random speaker.
+	SpeakerRef []byte
+	// SpeakerRefText is the transcript of SpeakerRef, sent as speaker_ref_text
+	// (some models, e.g. Qwen3-TTS, put it in the prompt for ICL mode; the
+	// speaker embedding alone works either way).
+	SpeakerRefText string
 	// Verbose, when true, logs the JSON body of every Synthesize request
-	// (the request body carries the "model" field but no Authorization header).
+	// (the request body carries the "model" field but no Authorization header;
+	// the speaker reference is masked).
 	Verbose bool
 }
 
@@ -51,18 +63,24 @@ func (c *Client) Synthesize(ctx context.Context, text string) ([]byte, error) {
 		return nil, fmt.Errorf("tts: empty text")
 	}
 	reqBody := map[string]any{
-		"model":          c.Model,
-		"input":          text,
-		"voice":          c.Voice,
+		"model":           c.Model,
+		"input":           text,
+		"voice":           c.Voice,
 		"response_format": c.Format,
-		"speed":          c.Speed,
+		"speed":           c.Speed,
+	}
+	if len(c.SpeakerRef) > 0 {
+		reqBody["speaker_ref_b64"] = base64.StdEncoding.EncodeToString(c.SpeakerRef)
+		if c.SpeakerRefText != "" {
+			reqBody["speaker_ref_text"] = c.SpeakerRefText
+		}
 	}
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, err
 	}
 	if c.Verbose {
-		log.Printf("tts request body: %s", string(payload))
+		log.Printf("tts request body: %s", redactedPayload(payload))
 	}
 	// base_url like "http://host/v1" → "/audio/speech"
 	endpoint := strings.TrimRight(c.BaseURL, "/") + "/audio/speech"
@@ -100,11 +118,19 @@ func (c *Client) httpClient() *http.Client {
 	return &http.Client{Timeout: 5 * time.Minute}
 }
 
+// DefaultMaxChars is the fallback per-request input cap used when a caller
+// passes 0. It is deliberately far below the 4096-character limit of the
+// cloud OpenAI API. The local Qwen3-TTS model served by llama.cpp silently
+// caps the rendered audio at ~40 seconds (~800 chars of input): a request
+// that exceeds that limit is truncated in the OUTPUT, not rejected. 500 chars
+// keeps even a slow voice well under the ceiling.
+const DefaultMaxChars = 500
+
 // Chunks splits text into chunks that fit the TTS provider's input limit
-// (default 4096 chars), preferring sentence boundaries.
+// (default DefaultMaxChars chars), preferring sentence boundaries.
 func Chunks(text string, maxChars int) []string {
 	if maxChars <= 0 {
-		maxChars = 4096
+		maxChars = DefaultMaxChars
 	}
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -113,9 +139,24 @@ func Chunks(text string, maxChars int) []string {
 	if len(text) <= maxChars {
 		return []string{text}
 	}
-	// split into sentences (keep the terminator)
-	re := regexp.MustCompile(`[^.!?]+[.!?]+(?:\s|$)`)
-	sentences := re.FindAllString(text, -1)
+	// split into sentences up to each terminal mark, keeping the terminator;
+	// trailing text without a terminal mark is captured by the leftover tail
+	// instead of being silently dropped.
+	re := regexp.MustCompile(`[^.!?]+[.!?]+`)
+	matches := re.FindAllStringIndex(text, -1)
+	sentences := make([]string, 0, len(matches)+1)
+	start := 0
+	for _, m := range matches {
+		if seg := strings.TrimSpace(text[start:m[1]]); seg != "" {
+			sentences = append(sentences, seg)
+		}
+		start = m[1]
+	}
+	if start < len(text) {
+		if seg := strings.TrimSpace(text[start:]); seg != "" {
+			sentences = append(sentences, seg)
+		}
+	}
 	if len(sentences) == 0 {
 		sentences = []string{text}
 	}
@@ -135,20 +176,46 @@ func Chunks(text string, maxChars int) []string {
 			chunks = append(chunks, sentence[:maxChars])
 			sentence = strings.TrimSpace(sentence[maxChars:])
 		}
-		if cur.Len() > 0 && cur.Len()+len(sentence) > maxChars {
-			chunks = append(chunks, cur.String())
-			cur.Reset()
+		// join the sentence to the current chunk if it fits
+		sep := 0
+		if cur.Len() > 0 {
+			sep = 1
+			if cur.Len()+sep+len(sentence) > maxChars {
+				chunks = append(chunks, cur.String())
+				cur.Reset()
+				sep = 0
+			}
+		}
+		if sep == 1 {
+			cur.WriteByte(' ')
 		}
 		cur.WriteString(sentence)
-		if cur.Len() > maxChars {
-			chunks = append(chunks, cur.String())
-			cur.Reset()
-		}
 	}
 	if cur.Len() > 0 {
 		chunks = append(chunks, cur.String())
 	}
 	return chunks
+}
+
+// redactedPayload masks the speaker reference (base64) in a request body so
+// logs stay readable.
+func redactedPayload(payload []byte) string {
+	var m map[string]any
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return "<unparseable request body>"
+	}
+	if ref, ok := m["speaker_ref_b64"]; ok {
+		if s, ok := ref.(string); ok {
+			m["speaker_ref_b64"] = fmt.Sprintf("<%d bytes base64>", len(s)*3/4)
+		} else {
+			m["speaker_ref_b64"] = "<reference>"
+		}
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return "<unparseable request body>"
+	}
+	return string(out)
 }
 
 func truncate(s string, n int) string {

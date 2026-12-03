@@ -68,3 +68,30 @@ func TestParseRejectsGarbage(t *testing.T) {
 }
 
 var _ = strings.Contains
+
+func TestDuration(t *testing.T) {
+	// 8000 Hz mono 16-bit: 2000 data bytes = 1000 frames = 0.125 s
+	raw := makeWAV(1, 16, 8000, 2000)
+	d, err := Duration(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d < 0.124 || d > 0.126 {
+		t.Fatalf("duration = %f", d)
+	}
+	// 1 second of 8000 Hz mono 16-bit
+	raw = makeWAV(1, 16, 8000, 16000)
+	d, err = Duration(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d < 0.99 || d > 1.01 {
+		t.Fatalf("duration = %f", d)
+	}
+}
+
+func TestDurationRejectsGarbage(t *testing.T) {
+	if _, err := Duration([]byte("garbage")); err == nil {
+		t.Fatal("expected error")
+	}
+}

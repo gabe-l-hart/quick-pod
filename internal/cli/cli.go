@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gabe-l-hart/podcasts/internal/artifacts"
@@ -173,16 +174,17 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 
 	// ---- artifacts ----
 	written, err := artifacts.Write(episodeDir, artifacts.Options{
-		Topic:         opts.Topic,
-		Slug:          slug,
-		Result:        result,
-		Config:        cfg,
-		DocsCount:     len(docs),
-		AudioPath:     audioPath,
-		AudioFormat:   audioFormat,
-		AudioChunks:   audioChunks,
-		AudioSeconds:  audioSeconds,
-		RenderedAudio: rendered,
+		Topic:           opts.Topic,
+		Slug:            slug,
+		Result:          result,
+		Config:          cfg,
+		DocsCount:       len(docs),
+		AudioPath:       audioPath,
+		AudioFormat:     audioFormat,
+		AudioChunks:     audioChunks,
+		AudioSeconds:    audioSeconds,
+		AudioSpeakerRef: cfg.TTS.SpeakerRef,
+		RenderedAudio:   rendered,
 	})
 	if err != nil {
 		return fmt.Errorf("artifacts: %w", err)
@@ -295,6 +297,18 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 
 	client := tts.New(cfg.TTS.BaseURL, cfg.TTS.APIKey, cfg.TTS.Model, cfg.TTS.Voice, cfg.TTS.Format, cfg.TTS.Speed, verbose)
 
+	if cfg.TTS.SpeakerRef != "" {
+		refBytes, err := os.ReadFile(cfg.TTS.SpeakerRef)
+		if err != nil {
+			return "", "", 0, 0, fmt.Errorf("speaker reference: %w", err)
+		}
+		client.SpeakerRef = refBytes
+		client.SpeakerRefText = cfg.TTS.SpeakerRefText
+		logf("tts: using speaker reference %s (%d bytes)", cfg.TTS.SpeakerRef, len(refBytes))
+	} else {
+		logf("tts: no speaker reference configured (tts.speaker_ref) — chunks will be rendered with a different voice each time")
+	}
+
 	if err := os.MkdirAll(episodeDir, 0o755); err != nil {
 		return "", "", 0, 0, err
 	}
@@ -303,40 +317,107 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 	if format == "" {
 		format = "wav"
 	}
+	wpm := cfg.Pipeline.WordsPerMinute
+	if wpm <= 0 {
+		wpm = 150
+	}
+	maxChars := cfg.TTS.MaxChars
+	if maxChars <= 0 {
+		maxChars = tts.DefaultMaxChars
+	}
 
 	var queue []string
 	for _, seg := range script.Segments {
-		for _, chunk := range tts.Chunks(seg.Text, 4096) {
-			queue = append(queue, chunk)
-		}
+		queue = append(queue, tts.Chunks(seg.Text, maxChars)...)
 	}
 
 	parts := make([][]byte, 0, len(queue))
-	totalChars := 0
-	for _, chunk := range queue {
+	for i, chunk := range queue {
 		if ctx.Err() != nil {
 			return "", "", 0, 0, ctx.Err()
 		}
-		totalChars += len(chunk)
-		logf("tts: chunk %d/%d (%d chars)", len(parts)+1, len(queue), len(chunk))
-		audioBytes, err := synthWithRetry(ctx, client, chunk)
+		logf("tts: chunk %d/%d (%d chars)", i+1, len(queue), len(chunk))
+		audioBytes, err := synthVerified(ctx, client, chunk, wpm, format, 0, logf)
 		if err != nil {
-			return "", "", 0, 0, fmt.Errorf("chunk %d: %w", len(parts)+1, err)
+			return "", "", 0, 0, fmt.Errorf("chunk %d: %w", i+1, err)
 		}
 		parts = append(parts, audioBytes)
 	}
 
 	outPath := filepath.Join(episodeDir, "audio."+format)
-	if format == "wav" {
-		if err := audio.MergeToFile(outPath, parts); err != nil {
-			return "", "", 0, 0, fmt.Errorf("merge wav: %w", err)
-		}
-	} else {
+	if format != "wav" {
 		return "", "", 0, 0, fmt.Errorf("format %q requires ffmpeg-based assembly (not yet implemented; use wav)", format)
 	}
-
-	seconds := float64(totalChars) / 62.5 // ~150 wpm ≈ 75 words/min... rough
+	merged, err := audio.Concatenate(parts)
+	if err != nil {
+		return "", "", 0, 0, fmt.Errorf("merge wav: %w", err)
+	}
+	if err := os.WriteFile(outPath, merged, 0o644); err != nil {
+		return "", "", 0, 0, err
+	}
+	seconds, err := audio.Duration(merged)
+	if err != nil {
+		return "", "", 0, 0, fmt.Errorf("read merged audio: %w", err)
+	}
+	logf("tts: rendered %.1f seconds of audio (%d parts)", seconds, len(parts))
 	return outPath, format, len(parts), seconds, nil
+}
+
+// synthVerified renders text via the TTS endpoint and checks that the returned
+// audio spans the expected speech duration. Some providers (notably the local
+// Qwen3-TTS model served by llama.cpp) silently cap the rendered audio at
+// ~40 seconds regardless of input size, so a long chunk comes back with most
+// of the speech silently missing. When the rendered duration is clearly below
+// what the text should produce, the chunk is split and re-rendered at half
+// size, recursively.
+func synthVerified(ctx context.Context, client *tts.Client, text string, wpm int, format string, depth int, logf func(string, ...any)) ([]byte, error) {
+	audioBytes, err := synthWithRetry(ctx, client, text)
+	if err != nil {
+		return nil, err
+	}
+	if format != "wav" {
+		return audioBytes, nil // can't parse duration of non-wav audio; return as-is
+	}
+	dur, err := audio.Duration(audioBytes)
+	if err != nil {
+		return nil, fmt.Errorf("decode audio: %w", err)
+	}
+	expected := expectedSeconds(text, wpm)
+	if expected < 3.0 || dur >= expected*0.6 {
+		return audioBytes, nil
+	}
+	if depth >= 6 {
+		return nil, fmt.Errorf("audio truncated even after %d splits (%.1fs rendered for ~%.1fs expected) — lower tts.max_chars", depth, dur, expected)
+	}
+	pieces := tts.Chunks(text, maxInt(len(text)/2, 100))
+	if len(pieces) <= 1 {
+		return nil, fmt.Errorf("audio truncated: %.1fs rendered for ~%.1fs expected (consider lowering tts.max_chars)", dur, expected)
+	}
+	logf("tts: chunk truncated (%.1fs vs ~%.1fs expected) — splitting and re-rendering", dur, expected)
+	sub := make([][]byte, 0, len(pieces))
+	for _, piece := range pieces {
+		part, err := synthVerified(ctx, client, piece, wpm, format, depth+1, logf)
+		if err != nil {
+			return nil, err
+		}
+		sub = append(sub, part)
+	}
+	return audio.Concatenate(sub)
+}
+
+// expectedSeconds estimates the spoken duration of a chunk of text at wpm.
+func expectedSeconds(text string, wpm int) float64 {
+	if wpm <= 0 {
+		wpm = 150
+	}
+	return float64(len(strings.Fields(text))) / float64(wpm) * 60
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func synthWithRetry(ctx context.Context, client *tts.Client, text string) ([]byte, error) {

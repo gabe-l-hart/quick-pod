@@ -56,6 +56,23 @@ type TTSConfig struct {
 	Voice   string  `yaml:"voice" json:"voice"`
 	Format  string  `yaml:"format" json:"format"` // wav | mp3 | opus | aac | flac | pcm (server-dependent)
 	Speed   float64 `yaml:"speed" json:"speed"`   // default 1.0
+	// MaxChars is the per-request input cap used when chunking the script.
+	// Providers behave very differently past their effective limit — the
+	// local Qwen3-TTS model served by llama.cpp silently truncates rendered
+	// audio at ~40 seconds (~800 chars), so the default is deliberately
+	// conservative (see tts.DefaultMaxChars).
+	MaxChars int `yaml:"max_chars" json:"max_chars"` // default 500
+	// SpeakerRef is an optional path to a short reference clip (wav/mp3,
+	// <=30s) used to clone one consistent voice across all chunks. The
+	// voice-cloning variant of Qwen3-TTS (the model that llama.cpp serves as
+	// ggml-org/Qwen3-TTS-12Hz-1.7B-Base) has no predefined voices: without a
+	// reference, every request is rendered with a differently-seeded random
+	// voice. Set it to the same clip for a consistent cast.
+	SpeakerRef string `yaml:"speaker_ref" json:"speaker_ref"`
+	// SpeakerRefText is the transcript of SpeakerRef, put in the prompt by
+	// some models (e.g. Qwen3-TTS) for the ICL (in-context learning) mode.
+	// Leave empty to skip the ICL mode (the speaker embedding is still used).
+	SpeakerRefText string `yaml:"speaker_ref_text" json:"speaker_ref_text"`
 }
 
 // SearchConfig configures the general (non-arxiv) search provider.
@@ -122,6 +139,7 @@ func Default() *Config {
 			SchemaStyle: "llamacpp",
 		},
 		Search:   SearchConfig{Provider: "none", MaxResults: 8},
+		TTS:      TTSConfig{MaxChars: 500},
 		Sources:  SourcesConfig{Arxiv: true},
 		Pipeline: PipelineConfig{MaxIterations: 4, TargetMinutes: 17, WordsPerMinute: 150, PassThreshold: 0.8, MaxResearchSteps: 8, TimeBudget: "10m"},
 		Paths:    PathsConfig{OutputDir: "out"},
@@ -199,6 +217,9 @@ func (c *Config) normalize() {
 	if c.TTS.Speed == 0 {
 		c.TTS.Speed = 1.0
 	}
+	if c.TTS.MaxChars == 0 {
+		c.TTS.MaxChars = 500
+	}
 	if c.Paths.OutputDir == "" {
 		c.Paths.OutputDir = "out"
 	}
@@ -250,6 +271,14 @@ func (c *Config) Validate() error {
 	}
 	if c.TTS.Model == "" {
 		return fmt.Errorf("tts.model is required")
+	}
+	if c.TTS.MaxChars < 50 || c.TTS.MaxChars > 4096 {
+		return fmt.Errorf("tts.max_chars must be in [50, 4096], got %d", c.TTS.MaxChars)
+	}
+	if c.TTS.SpeakerRef != "" {
+		if _, err := os.Stat(c.TTS.SpeakerRef); err != nil {
+			return fmt.Errorf("tts.speaker_ref: %w", err)
+		}
 	}
 	// search / sources
 	switch c.Search.Provider {

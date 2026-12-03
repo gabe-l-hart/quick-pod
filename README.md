@@ -95,9 +95,39 @@ export LLM_API_KEY=...
    own: the loop also enforces a deterministic minimum length
    (`pipeline.min_words`, default = the target word budget), so a short script
    is rejected and the deficit is fed back to the writer — both decision paths.
-9. **Render** — script segments are chunked (≤4096 chars) and synthesized via
-   `/v1/audio/speech` (cloud or local llama.cpp); the chunks are concatenated
-   into one WAV.
+9. **Render** — script segments are chunked (≤500 chars by default — the local
+   Qwen3-TTS model served by llama.cpp silently caps rendered audio at ~40s
+   regardless of input size) and synthesized via `/v1/audio/speech`
+   (cloud or local llama.cpp). Each chunk is checked against the expected
+   speech duration; a truncated chunk is split and re-rendered at half size,
+   recursively. The chunks are concatenated into one WAV.
+
+### Voices
+
+The configured model (`ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF:Q4_K_M`) is the
+**voice-cloning** variant of Qwen3-TTS. It has **no predefined voices** — the
+`voice` field is accepted by the endpoint but ignored, and without a reference
+clip every chunk is rendered with a differently-seeded random speaker (the
+awkward per-chunk voice swap). The fix is to pin one voice across the episode:
+
+```yaml
+tts:
+  speaker_ref: "assets/tts-reference.wav"          # short clip (<=30s)
+  speaker_ref_text: "The words spoken in the reference clip."  # optional, ICL mode
+```
+
+The client base64-encodes the clip into `speaker_ref_b64` (plus
+`speaker_ref_text` if set) on every request, so every chunk clones the same
+voice. The repo ships a 3.6s reference clip in `assets/tts-reference.wav`
+(generated once from the model — replace it with a clip of your own voice).
+
+For a different voice model rather than a different clip in this variant: the
+`Qwen3-TTS-12Hz-1.7B-CustomVoice` model ships 9 predefined voices (Vivian,
+Serena, Uncle_Fu, Dylan, Eric, Ryan, Aiden, Ono_Anna, Sohee) selected by a
+`voice` name; `VoiceDesign` designs a voice from a natural-language description;
+`Base` (current) clones from a reference clip only. Kokoro-82M has 54 predefined
+voices. Cloud providers (e.g. OpenAI `tts-1`) use their own named voice
+catalogs.
 
 Output (per episode, `<out-dir>/<slug>/`): `script.md`, `research.md`,
 `critique.json`, `meta.json` (config snapshot, sources, failures),
