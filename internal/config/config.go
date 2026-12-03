@@ -95,14 +95,24 @@ type SourcesConfig struct {
 	TrustedURLs []string `yaml:"trusted_urls" json:"trusted_urls"` // prefix-matched
 }
 
+// PolishConfig controls the optional final polish pass that runs after all
+// segments have been written. It rewrites for segment continuity and removes
+// noise (e.g. echoed prompt fragments like "as plain paragraphs") while
+// preserving length.
+type PolishConfig struct {
+	Enabled  bool    `yaml:"enabled" json:"enabled"`     // master switch (default false — opt-in experiment)
+	MinRatio float64 `yaml:"min_ratio" json:"min_ratio"` // reject polish if polished_words < orig * MinRatio (default 0.95)
+}
+
 // PipelineConfig tunes the research/write/critique loop.
 type PipelineConfig struct {
-	MaxIterations    int     `yaml:"max_iterations" json:"max_iterations"`         // default 4
-	TargetMinutes    int     `yaml:"target_minutes" json:"target_minutes"`         // default 17, must be 15..20
-	WordsPerMinute   int     `yaml:"words_per_minute" json:"words_per_minute"`     // default 150
-	PassThreshold    float64 `yaml:"pass_threshold" json:"pass_threshold"`         // default 0.8, for the llm decision path
-	MaxResearchSteps int     `yaml:"max_research_steps" json:"max_research_steps"` // default 8
-	TimeBudget       string  `yaml:"time_budget" json:"time_budget"`               // e.g. "10m", default 10m
+	MaxIterations    int         `yaml:"max_iterations" json:"max_iterations"`         // default 4
+	TargetMinutes    int         `yaml:"target_minutes" json:"target_minutes"`         // default 17, must be 15..20
+	WordsPerMinute   int         `yaml:"words_per_minute" json:"words_per_minute"`     // default 150
+	PassThreshold    float64     `yaml:"pass_threshold" json:"pass_threshold"`         // default 0.8, for the llm decision path
+	MaxResearchSteps int         `yaml:"max_research_steps" json:"max_research_steps"` // default 8
+	TimeBudget       string      `yaml:"time_budget" json:"time_budget"`               // e.g. "10m", default 10m
+	Polish          PolishConfig `yaml:"polish" json:"polish"`                        // optional final pass
 	// MinWords is the minimum script word count for PASS. 0 derives it from the
 	// target word budget (target_minutes * words_per_minute); negative disables
 	// the gate entirely.
@@ -230,6 +240,9 @@ func (c *Config) normalize() {
 	if c.Pipeline.TimeBudget == "" {
 		c.Pipeline.TimeBudget = "10m"
 	}
+	if c.Pipeline.Polish.Enabled && c.Pipeline.Polish.MinRatio == 0 {
+		c.Pipeline.Polish.MinRatio = 0.95
+	}
 	if c.Server.Addr == "" {
 		c.Server.Addr = ":8080"
 	}
@@ -354,6 +367,11 @@ func (c *Config) Validate() error {
 	}
 	if d, err := time.ParseDuration(c.Pipeline.TimeBudget); err != nil || d <= 0 {
 		return fmt.Errorf("pipeline.time_budget must be a positive duration (e.g. \"10m\"): %v", err)
+	}
+	if c.Pipeline.Polish.Enabled {
+		if c.Pipeline.Polish.MinRatio <= 0 || c.Pipeline.Polish.MinRatio > 1 {
+			return fmt.Errorf("pipeline.polish.min_ratio must be in (0, 1], got %v", c.Pipeline.Polish.MinRatio)
+		}
 	}
 	if c.Server.Addr == "" {
 		return fmt.Errorf("server.addr must not be empty")

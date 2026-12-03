@@ -130,6 +130,22 @@ func (r *Runner) DoScriptLoop(ctx context.Context, brief *research.Brief, summar
 		}
 		r.log("iteration %d: script ready (%d words)", iter, script.TotalWords())
 
+		// Final polish pass: deterministic noise removal always runs; LLM
+		// continuity rewrite runs only when pipeline.polish.enabled. The polish
+		// never meaningfully shortens — it is guarded by MinRatio and falls
+		// back to the cleaned original on any failure.
+		if polished, perr := PolishScript(ctx, r.Primary, r.Prompts, r.Research.Topic, script, polishConfig{
+			Enabled:  cfg.Pipeline.Polish.Enabled,
+			MinRatio: cfg.Pipeline.Polish.MinRatio,
+		}); perr == nil && polished != nil {
+			if polished.TotalWords() != script.TotalWords() {
+				r.log("iteration %d: polished script (%d → %d words, ratio %.2f)", iter, script.TotalWords(), polished.TotalWords(), float64(polished.TotalWords())/float64(max(1, script.TotalWords())))
+			} else if cfg.Pipeline.Polish.Enabled {
+				r.log("iteration %d: polished script (%d words, cleaned)", iter, polished.TotalWords())
+			}
+			script = polished
+		}
+
 		r.log("iteration %d: critiquing", iter)
 		critique, err := CritiqueScript(ctx, r.Critic, r.Prompts, r.Research.Topic, summary, script, pc, cfg.Pipeline.PassThreshold)
 		if err != nil {

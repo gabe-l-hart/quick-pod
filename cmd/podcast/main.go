@@ -47,6 +47,7 @@ func main() {
 		serveWeb   bool
 		voiceSamplePath string
 		voiceSampleText string
+		polish bool
 	)
 	var docs stringSlice
 	flag.StringVar(&configPath, "config", "", "path to the config file (default: $QUICK_POD_HOME/podcasts.yaml, or "+"~/Library/Application Support/quick-pod/podcasts.yaml on macOS)")
@@ -64,6 +65,7 @@ func main() {
 	flag.StringVar(&serveAddr, "addr", "", "listen address for --serve (overrides server.addr in config, default :8080)")
 	flag.StringVar(&voiceSamplePath, "voice", "", "path to WAV/MP3 file for voice cloning (overrides tts.speaker_ref, max 30s)")
 	flag.StringVar(&voiceSampleText, "voice-text", "", "transcript of the voice sample for ICL mode (optional)")
+	flag.BoolVar(&polish, "polish", false, "run final polish pass for continuity/noise removal (overrides pipeline.polish.enabled)")
 	flag.BoolVar(&serveWeb, "web", false, "enable web UI (also server.enable_web in config)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "podcast — research-driven podcast script → audio\n\n")
@@ -108,6 +110,7 @@ func main() {
 		Version:         version,
 		VoiceSamplePath: voiceSamplePath,
 		VoiceSampleText: voiceSampleText,
+		Polish:          polish,
 		Stdout:          os.Stdout,
 	}
 

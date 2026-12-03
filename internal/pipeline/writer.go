@@ -136,6 +136,13 @@ func clampInt(n, lo, hi int) int {
 	return n
 }
 
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 func parseOutline(content string) *outline {
 	content = strings.TrimSpace(content)
 	content = strings.TrimSuffix(content, "```")
@@ -435,6 +442,15 @@ func WriteScript(ctx context.Context, llmClient LLM, judge PlanChecker, registry
 			Index: spec.Index,
 			Total: spec.Total,
 		})
+	}
+
+	// Deterministic post-hoc cleaning: strip echoed instruction noise that
+	// occasionally leaks into segments (e.g. "as plain paragraphs.") even
+	// when the model otherwise follows the prompt. This runs unconditionally
+	// and never meaningfully shortens — it only removes brief instruction
+	// fragments, not substantive content.
+	for i := range segments {
+		segments[i].Text = cleanSegmentText(segments[i].Text)
 	}
 
 	// re-derive approx_sec from word count

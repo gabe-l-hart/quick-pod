@@ -72,6 +72,10 @@ pipeline:
   pass_threshold: 0.8                      # critique score needed to pass (llm decision path)
   max_research_steps: 8                    # tool-call cap per research pass
   time_budget: "10m"                       # global wall-clock cap
+  polish:                                  # optional final pass — rewrites for continuity/noise removal
+    enabled: false                         # master switch (default false — opt-in experiment)
+    min_ratio: 0.95                        # reject polish if polished_words < orig * min_ratio (default 0.95)
+                                           # also available as --polish flag per run
 
 # ---------- PATHS ----------
 # All paths default to inside $QUICK_POD_HOME (which defaults to the

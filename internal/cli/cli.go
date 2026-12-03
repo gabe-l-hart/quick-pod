@@ -42,6 +42,7 @@ type Options struct {
 	UpdatePhase string // --update <phase>: research | script | render
 	Verbose     bool
 	Version     bool
+	Polish      bool // --polish: force enable final polish pass (overrides pipeline.polish.enabled)
 	Stdout      io.Writer
 	// VoiceSamplePath is an optional override for tts.speaker_ref – a path to a short
 	// reference clip (WAV/MP3, <=30s) used to clone one consistent voice. When set it
@@ -88,6 +89,13 @@ func RunWithConfig(ctx context.Context, cfg *config.Config, opts Options, stdout
 	// reuses s.cfg across concurrent jobs).
 	cfgCopy := *cfg
 	cfg = &cfgCopy
+	if opts.Polish {
+		cfg.Pipeline.Polish.Enabled = true
+		if cfg.Pipeline.Polish.MinRatio == 0 {
+			cfg.Pipeline.Polish.MinRatio = 0.95
+		}
+		logf("polish: enabled via --polish flag (min_ratio=%.2f)", cfg.Pipeline.Polish.MinRatio)
+	}
 	// Apply per-run voice override if provided (API upload or --voice flag).
 	// This takes precedence over cfg.TTS.SpeakerRef from the config file.
 	if opts.VoiceSamplePath != "" {
