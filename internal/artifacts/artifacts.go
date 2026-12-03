@@ -19,6 +19,8 @@ import (
 type Options struct {
 	Topic           string
 	Slug            string
+	EpisodeID       string
+	PromptHash      string
 	Result          *pipeline.Result
 	Config          *config.Config
 	DocsCount       int
@@ -45,6 +47,15 @@ func Write(dir string, opts Options) ([]string, error) {
 	}
 	written = append(written, scriptPath)
 
+	// script.json — machine-readable for --update render
+	if opts.Result.Script != nil {
+		path := filepath.Join(dir, "script.json")
+		if err := writeJSON(path, opts.Result.Script); err != nil {
+			return nil, err
+		}
+		written = append(written, path)
+	}
+
 	// research.md
 	if opts.Result.Brief != nil {
 		path := filepath.Join(dir, "research.md")
@@ -61,6 +72,12 @@ func Write(dir string, opts Options) ([]string, error) {
 			return nil, err
 		}
 		written = append(written, path)
+		// research.json — machine-readable for --update script
+		rPath := filepath.Join(dir, "research.json")
+		if err := writeJSON(rPath, opts.Result.Brief); err != nil {
+			return nil, err
+		}
+		written = append(written, rPath)
 	}
 
 	// critique.json
@@ -139,6 +156,8 @@ func Write(dir string, opts Options) ([]string, error) {
 	meta := map[string]any{
 		"topic":           opts.Topic,
 		"slug":            opts.Slug,
+		"episode_id":      opts.EpisodeID,
+		"prompt_hash":     opts.PromptHash,
 		"generated_at":    genAt.UTC().Format(time.RFC3339),
 		"iterations":      len(opts.Result.Iterations),
 		"final_verdict":   opts.Result.Decision,

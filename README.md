@@ -129,10 +129,14 @@ Serena, Uncle_Fu, Dylan, Eric, Ryan, Aiden, Ono_Anna, Sohee) selected by a
 voices. Cloud providers (e.g. OpenAI `tts-1`) use their own named voice
 catalogs.
 
-Output (per episode, `<out-dir>/<slug>/`): `script.md`, `research.md`,
-`critique.json`, `meta.json` (config snapshot, sources, failures),
+Output (per episode, `<out-dir>/<episode-id>/`): `script.md`, `script.json`, `research.md`, `research.json`,
+`critique.json`, `meta.json` (config snapshot, sources, failures, prompt hash),
 `iterations/iteration-N.{md,json}`, and `audio.wav` if rendered
-(after a PASS verdict, or with `--force-render`).
+(after a PASS verdict, or with `--force-render`). The episode directory is named
+`<slug-prefix>-<hash8>` where the hash is SHA-256 of the normalized prompt
+(e.g. `retrieval-augmented-ge-1a2b3c4d`), so re-submitting the same prompt collides
+on hash. Use `--force` to overwrite or `--update <phase>` (`research`, `script`, or
+`render`) to refresh a single phase.
 
 ## Configuration
 

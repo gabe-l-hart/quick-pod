@@ -30,6 +30,8 @@ func main() {
 		dryRun     bool
 		mock       bool
 		forceRender bool
+		force       bool
+		updatePhase string
 		verbose    bool
 		version    bool
 	)
@@ -41,6 +43,8 @@ func main() {
 	flag.BoolVar(&dryRun, "dry-run", false, "stop before audio rendering (no TTS spend)")
 	flag.BoolVar(&mock, "mock", false, "offline dev mode: deterministic mock LLM, no network")
 	flag.BoolVar(&forceRender, "force-render", false, "render audio even when the verdict is FAIL")
+	flag.BoolVar(&force, "force", false, "overwrite existing episode with same prompt hash")
+	flag.StringVar(&updatePhase, "update", "", "update phase of existing episode: research, script, render")
 	flag.BoolVar(&verbose, "verbose", false, "log per-iteration details")
 	flag.BoolVar(&version, "version", false, "print version and exit")
 	flag.Usage = func() {
@@ -62,6 +66,8 @@ func main() {
 		DryRun:      dryRun,
 		Mock:        mock,
 		ForceRender: forceRender,
+		Force:       force,
+		UpdatePhase: updatePhase,
 		Verbose:     verbose,
 		Version:     version,
 		Stdout:      os.Stdout,

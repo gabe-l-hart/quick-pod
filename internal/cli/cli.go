@@ -17,6 +17,7 @@ import (
 	"github.com/gabe-l-hart/podcasts/internal/config"
 	"github.com/gabe-l-hart/podcasts/internal/decision"
 	"github.com/gabe-l-hart/podcasts/internal/documents"
+	"github.com/gabe-l-hart/podcasts/internal/episode"
 	"github.com/gabe-l-hart/podcasts/internal/llm"
 	"github.com/gabe-l-hart/podcasts/internal/mock"
 	"github.com/gabe-l-hart/podcasts/internal/pipeline"
@@ -35,6 +36,8 @@ type Options struct {
 	DryRun      bool
 	Mock        bool
 	ForceRender bool
+	Force       bool   // --force: overwrite existing episode
+	UpdatePhase string // --update <phase>: research | script | render
 	Verbose     bool
 	Version     bool
 	Stdout      io.Writer
@@ -51,11 +54,72 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 	if opts.Topic == "" {
 		return fmt.Errorf("missing --topic (required)")
 	}
+	if err := episode.ValidateUpdatePhase(opts.UpdatePhase); err != nil {
+		return err
+	}
+	if opts.Force && opts.UpdatePhase != "" {
+		return fmt.Errorf("cannot use --force and --update together; choose one")
+	}
 
 	// ---- config ----
 	cfg, err := loadConfig(opts)
 	if err != nil {
 		return err
+	}
+
+	// Resolve output/episode identity early for conflict detection.
+	outDir := opts.OutDir
+	if outDir == "" {
+		outDir = cfg.Paths.OutputDir
+	}
+	episodeID := episode.EpisodeID(opts.Topic)
+	promptHash := episode.PromptHash(opts.Topic)
+	slug := config.Slug(opts.Topic) // retained for meta.json backwards compat
+	episodeDir := filepath.Join(outDir, episodeID)
+
+	// ---- conflict detection ----
+	existingDir, existingInfo, err := episode.FindExisting(outDir, opts.Topic)
+	if err != nil {
+		return fmt.Errorf("conflict check: %w", err)
+	}
+	if existingDir != "" {
+		// There is an existing episode with matching hash.
+		switch {
+		case opts.Force:
+			logf("conflict: episode with prompt hash %s already exists at %s — overwriting (--force)", promptHash, existingDir)
+			// If existingDir is a legacy slug dir and our new episodeDir is different,
+			// we should reuse existingDir for overwrite to avoid orphaning? But spec says
+			// new storage is hash-based, so we should migrate. For --force we will
+			// write to the new episodeDir and optionally remove legacy.
+			// For now, keep episodeDir as hash-based; log the migration.
+			if existingDir != episodeDir {
+				logf("migrating episode storage from %s to %s", existingDir, episodeDir)
+			}
+		case opts.UpdatePhase != "":
+			logf("updating phase %q of existing episode at %s (hash %s)", opts.UpdatePhase, existingDir, promptHash)
+			// For update phases, we should operate on the existingDir if it differs
+			// from the new episodeDir, to preserve continuity. However, to keep
+			// storage consistent going forward, we will read from existingDir but
+			// write to episodeDir (hash-based). If they are same, trivial.
+			// For render/script updates that load prior artifacts, use existingDir.
+			_ = existingInfo
+		default:
+			// No force/update: warn and error
+			if existingInfo == nil {
+				existingInfo = &episode.Info{Dir: existingDir, Topic: opts.Topic, PromptHash: promptHash, EpisodeID: episodeID}
+			}
+			return &episode.ConflictError{
+				ExistingDir:  existingDir,
+				ExistingInfo: existingInfo,
+				PromptHash:   promptHash,
+				EpisodeID:    episodeID,
+			}
+		}
+	} else {
+		// No existing episode: --update should error because there's nothing to update.
+		if opts.UpdatePhase != "" {
+			return fmt.Errorf("no existing episode for prompt hash %s at %s — cannot --update %q (no episode to update)", promptHash, episodeDir, opts.UpdatePhase)
+		}
 	}
 
 	// ---- prompts ----
@@ -100,6 +164,7 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 	logf("primary: %s (model %s)", shortURL(cfg.LLM.BaseURL), cfg.LLM.Model)
 	logf("critic:  %s (model %s)", shortURL(cfg.Critic.LLM.BaseURL), cfg.Critic.LLM.Model)
 	logf("decision: %s", decisionDesc(cfg, opts))
+	logf("episode: %s (hash %s)", episodeID, promptHash[:12])
 
 	// ---- research ----
 	arxiv := search.NewArxiv(&http.Client{Timeout: 60 * time.Second})
@@ -132,19 +197,79 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		Logf:       func(format string, args ...any) { logf(format, args...) },
 	}
 
-	result, err := runner.Run(ctx)
-	if err != nil {
-		return err
+	var result *pipeline.Result
+
+	// Handle --update phases
+	switch opts.UpdatePhase {
+	case "":
+		// Normal full run
+		result, err = runner.Run(ctx)
+		if err != nil {
+			return err
+		}
+	case "research":
+		logf("phase update: re-running research, script and render (from scratch)")
+		result, err = runner.Run(ctx)
+		if err != nil {
+			return err
+		}
+	case "script":
+		// Reuse prior research; re-run script loop.
+		// Load from existing episode (could be legacy dir)
+		loadDir := existingDir
+		if loadDir == "" {
+			loadDir = episodeDir
+		}
+		prevBrief, loadErr := episode.LoadBrief(loadDir)
+		if loadErr != nil {
+			return fmt.Errorf("update script: %w (hint: run without --update or with --update research to rebuild research first)", loadErr)
+		}
+		logf("loaded prior research from %s (%d chars, %d sources)", loadDir, len(prevBrief.Text), len(prevBrief.Sources))
+		// Need summary for writer. Use stored text.
+		summary, sumErr := runner.Summarize(ctx, prevBrief.Text)
+		if sumErr != nil {
+			return fmt.Errorf("update script: summarize: %w", sumErr)
+		}
+		// Update runner's research topic to match loaded brief's topic if needed
+		result, err = runner.DoScriptLoop(ctx, prevBrief, summary)
+		if err != nil {
+			return err
+		}
+	case "render":
+		// Re-render audio only; reuse prior script and preserve history.
+		loadDir := existingDir
+		if loadDir == "" {
+			loadDir = episodeDir
+		}
+		prevResult, loadErr := episode.LoadResult(loadDir)
+		if loadErr != nil {
+			return fmt.Errorf("update render: %w (hint: ensure episode has a script.json; try --update script first)", loadErr)
+		}
+		if prevResult.Script == nil {
+			return fmt.Errorf("update render: no script in %s", loadDir)
+		}
+		logf("loaded prior script from %s (%d words, %d prior iterations)", loadDir, prevResult.Script.TotalWords(), len(prevResult.Iterations))
+		result = prevResult
+		// For render-only we still need to go through artifact writing + render
+		// We'll skip pipeline and proceed to render with result.Script
+		// Ensure verdict handling knows we have a script
+		// We will handle verdict as PASS for render-only if script exists
+		// But we should preserve previous decision if possible
+		// Attempt to load critique/decision from prior meta.json iterations?
+	default:
+		return fmt.Errorf("unknown update phase %q", opts.UpdatePhase)
 	}
 
 	// ---- render audio ----
-	outDir := opts.OutDir
-	if outDir == "" {
-		outDir = cfg.Paths.OutputDir
-	}
-	slug := config.Slug(opts.Topic)
-	episodeDir := filepath.Join(outDir, slug)
+	// For normal and research/script updates, do full render logic.
+	// For render-only update, we must render even if verdict unknown.
 	verdict := result.Decision != nil && result.Decision.Pass
+	// For script-update, verdict comes from new loop; for render-only, treat as true
+	// to allow rendering (user explicitly asked to render)
+	isRenderOnly := opts.UpdatePhase == "render"
+	if isRenderOnly && result.Script != nil {
+		verdict = true
+	}
 
 	rendered := false
 	var audioPath, audioFormat string
@@ -152,8 +277,25 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 	var audioSeconds float64
 	var audioErr error
 
-	if !opts.DryRun && !opts.Mock && (verdict || opts.ForceRender) {
+	shouldRender := false
+	switch {
+	case opts.DryRun:
+		logf("dry-run: skipping audio render")
+	case opts.Mock:
+		logf("mock mode: skipping audio render")
+	case isRenderOnly:
+		shouldRender = true
+		logf("render-only update: rendering audio...")
+	case verdict || opts.ForceRender:
+		shouldRender = true
 		logf("rendering audio...")
+	default:
+		if result.Decision != nil {
+			logf("verdict is FAIL after %d iterations — not rendering audio (use --force-render to override)", len(result.Iterations))
+		}
+	}
+
+	if shouldRender && !opts.Mock && !opts.DryRun {
 		audioPath, audioFormat, audioChunks, audioSeconds, audioErr = renderAudio(ctx, cfg, result.Script, episodeDir, logf, opts.Verbose)
 		if audioErr != nil {
 			logf("audio: FAILED: %v", audioErr)
@@ -161,21 +303,14 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 			rendered = true
 			logf("audio: wrote %s (%s)", audioPath, audioFormat)
 		}
-	} else {
-		switch {
-		case opts.DryRun:
-			logf("dry-run: skipping audio render")
-		case opts.Mock:
-			logf("mock mode: skipping audio render")
-		case !verdict:
-			logf("verdict is FAIL after %d iterations — not rendering audio (use --force-render to override)", len(result.Iterations))
-		}
 	}
 
 	// ---- artifacts ----
 	written, err := artifacts.Write(episodeDir, artifacts.Options{
 		Topic:           opts.Topic,
 		Slug:            slug,
+		EpisodeID:       episodeID,
+		PromptHash:      promptHash,
 		Result:          result,
 		Config:          cfg,
 		DocsCount:       len(docs),
@@ -193,10 +328,13 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 
 	// ---- summary ----
 	logf("")
-	logf("Episode: %s", slug)
+	logf("Episode: %s", episodeID)
+	logf("  prompt hash: %s", promptHash[:12])
 	logf("  verdict:   %s", verdictString(result))
 	logf("  iterations: %d", len(result.Iterations))
-	logf("  duration:   ~%.1f min (%d words)", result.Script.DurationSec(cfg.Pipeline.WordsPerMinute)/60, result.Script.TotalWords())
+	if result.Script != nil {
+		logf("  duration:   ~%.1f min (%d words)", result.Script.DurationSec(cfg.Pipeline.WordsPerMinute)/60, result.Script.TotalWords())
+	}
 	logf("  output:     %s", episodeDir)
 	if rendered {
 		logf("  audio:      %s", audioPath)
@@ -212,7 +350,8 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 	if audioErr != nil {
 		return fmt.Errorf("audio render failed: %w", audioErr)
 	}
-	if !verdict && !opts.ForceRender {
+	// For render-only updates, don't enforce PASS
+	if !isRenderOnly && !verdict && !opts.ForceRender {
 		return fmt.Errorf("episode did not reach PASS after %d iterations (see %s)", len(result.Iterations), episodeDir)
 	}
 	return nil

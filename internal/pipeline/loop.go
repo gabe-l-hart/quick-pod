@@ -55,6 +55,15 @@ func (r *Runner) log(format string, args ...any) {
 // Run executes research → write → critique → decision until the verdict is a pass
 // or the iteration cap is reached.
 func (r *Runner) Run(ctx context.Context) (*Result, error) {
+	brief, summary, err := r.DoResearch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return r.DoScriptLoop(ctx, brief, summary)
+}
+
+// DoResearch runs the research agent and summarizes the brief.
+func (r *Runner) DoResearch(ctx context.Context) (*research.Brief, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -65,22 +74,31 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	r.log("research: running agent (max %d steps)", cfg.Pipeline.MaxResearchSteps)
 	select {
 	case <-deadline:
-		return nil, fmt.Errorf("time budget exhausted before research finished")
+		return nil, "", fmt.Errorf("time budget exhausted before research finished")
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, "", ctx.Err()
 	default:
 	}
 	brief, err := r.Research.Run(ctx, r.Primary)
 	if err != nil {
-		return nil, fmt.Errorf("research: %w", err)
+		return nil, "", fmt.Errorf("research: %w", err)
 	}
 	r.log("research: done (%d sources, %d failures)", len(brief.Sources), len(brief.Failures))
 
 	// 2. Summarize the brief for the writer
 	summary, err := r.Summarize(ctx, brief.Text)
 	if err != nil {
-		return nil, fmt.Errorf("summarize: %w", err)
+		return nil, "", fmt.Errorf("summarize: %w", err)
 	}
+	return brief, summary, nil
+}
+
+// DoScriptLoop runs the write→critique→decision loop using an existing brief.
+func (r *Runner) DoScriptLoop(ctx context.Context, brief *research.Brief, summary string) (*Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg := r.Cfg
 
 	// 3. Loop
 	pc := pipelineConfig{
