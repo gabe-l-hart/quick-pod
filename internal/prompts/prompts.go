@@ -19,21 +19,24 @@ import (
 // Names of the prompts the pipeline uses. Keep this list stable — config files
 // and docs refer to these names.
 const (
-	ResearchSystem      = "research.system"
-	ResearchUser        = "research.user"
-	SummarizeSystem     = "summarize.system"
-	SummarizeUser       = "summarize.user"
-	ScriptPlanSystem    = "script.plan.system"
-	ScriptPlanUser      = "script.plan.user"
-	ScriptSegmentSystem = "script.segment.system"
-	ScriptSegmentUser   = "script.segment.user"
-	CriticSystem        = "critic.system"
-	CriticUser          = "critic.user"
-	DecisionTopicFit    = "decision.topic_fit"
-	DecisionAccuracy    = "decision.accuracy"
-	DecisionCoverage    = "decision.coverage"
-	DecisionLength      = "decision.length"
-	DecisionEngagement  = "decision.engagement"
+	ResearchSystem          = "research.system"
+	ResearchUser            = "research.user"
+	SummarizeSystem         = "summarize.system"
+	SummarizeUser           = "summarize.user"
+	ScriptPlanSystem        = "script.plan.system"
+	ScriptPlanUser          = "script.plan.user"
+	ScriptPlanCheckSystem   = "script.plan_check.system"
+	ScriptPlanCheckUser     = "script.plan_check.user"
+	ScriptSegmentSystem     = "script.segment.system"
+	ScriptSegmentUser       = "script.segment.user"
+	CriticSystem            = "critic.system"
+	CriticUser              = "critic.user"
+	DecisionTopicFit        = "decision.topic_fit"
+	DecisionAccuracy        = "decision.accuracy"
+	DecisionCoverage        = "decision.coverage"
+	DecisionLength          = "decision.length"
+	DecisionEngagement      = "decision.engagement"
+	DecisionPlanDuplication = "decision.plan_duplication"
 )
 
 var defaults = map[string]string{
@@ -109,8 +112,35 @@ Brief (the only source of facts — read it carefully):
 {{.Summary}}
 
 Target: about {{.TargetMinutes}} minutes, roughly {{.WordBudget}} words at {{.WordsPerMinute}} wpm.
+{{if .Issues}}
+Issues from a previous plan attempt (fix these):
+{{.Issues}}
 
-Produce the plan now.`,
+{{end}}Produce the plan now.`,
+
+	ScriptPlanCheckSystem: `You are a critical editor for a podcast episode plan.
+
+You are given the planned structure of a spoken-word podcast episode: its segments
+(kind, title, target word count). Judge the plan BEFORE it is written.
+
+Rules:
+- Look for duplication between segments: two segments whose planned scope covers
+  the same ground.
+- The body segments must develop distinct points; the intro, synthesis and outro
+  must not repeat each other or the bodies.
+- A plan is clean when every segment has a distinct job.
+
+Your output MUST be a JSON object matching the required schema, with:
+  duplicated (boolean), issues (array of concrete strings — each names the segments
+  that overlap and what they overlap on).
+Set duplicated to false and issues to [] when no duplication is found.`,
+
+	ScriptPlanCheckUser: `Topic: {{.Topic}}
+
+Planned segments:
+{{.Segments}}
+
+Look for duplication between these segments. Reply with the JSON object only.`,
 
 	ScriptSegmentSystem: `You are a podcast writer.
 
@@ -140,7 +170,8 @@ Research brief (the only source of facts — read it carefully):
 
 {{end}}Segment to write: {{.Kind}}{{if gt .Total 1}} — segment {{.Index}} of {{.Total}}{{end}}
 Target: ~{{.TargetWords}} words of spoken text.
-{{if .Prior}}Previous sections covered (do not repeat them):
+{{if .Prior}}Previous sections already covered — use them for continuity: do not repeat
+their content, never contradict them, and flow from where the last section left off.
 {{.Prior}}
 
 {{end}}{{if .Issues}}Issues from a previous attempt (fix these):
@@ -186,6 +217,8 @@ Score the script per the system prompt.`,
 	DecisionLength: `Is the draft podcast script in the 15-20 minute range at the given words-per-minute? Fully meets means it lands in the target range; fails means it is badly over or under.`,
 
 	DecisionEngagement: `Would a listener follow and stay with the draft podcast script? Fully meets means a listener would follow and stay engaged throughout; fails means a listener would disengage or lose the thread.`,
+
+	DecisionPlanDuplication: `Is the planned episode free of duplication between segments? Fully meets means every segment has a distinct job — no two segments cover the same ground; fails means one or more segments cover the same ground as another segment.`,
 }
 
 // Registry renders the centralized prompts.
@@ -244,7 +277,7 @@ func New(overrides map[string]string, files map[string]string) (*Registry, error
 // Names is the list of known prompt names (stable order).
 func (r *Registry) Names() []string {
 	names := make([]string, 0, len(r.tmpl))
-	for _, n := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptPlanSystem, ScriptPlanUser, ScriptSegmentSystem, ScriptSegmentUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement} {
+	for _, n := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptPlanSystem, ScriptPlanUser, ScriptPlanCheckSystem, ScriptPlanCheckUser, ScriptSegmentSystem, ScriptSegmentUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement, DecisionPlanDuplication} {
 		names = append(names, n)
 	}
 	return names

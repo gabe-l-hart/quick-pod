@@ -21,6 +21,12 @@ type Client struct {
 	criticCalls    int
 	// ResearchStep tracks the research agent's tool-call sequence.
 	ResearchStep *int
+	// PlanCheckDuplicated makes the plan-duplication judge report duplication.
+	PlanCheckDuplicated bool
+	// PlanCheckCalls counts the calls to the plan-duplication check.
+	PlanCheckCalls int
+	// PlanCalls counts the calls to the episode planner.
+	PlanCalls int
 }
 
 // New constructs a mock that fails the first CriticFailures critic calls (pass=false).
@@ -61,8 +67,22 @@ func (c *Client) Chat(ctx context.Context, msgs []llm.Message, opts llm.ChatOpti
 		return &llm.Response{Content: "Mock summary"}, nil
 	}
 
+	// Plan-duplication judge: report clean by default; when PlanCheckDuplicated
+	// is set, report a duplicate so the re-plan path is exercised.
+	if strings.Contains(system, "duplication") {
+		c.PlanCheckCalls++
+		wire := map[string]any{"duplicated": false, "issues": []string{}}
+		if c.PlanCheckDuplicated {
+			wire["duplicated"] = true
+			wire["issues"] = []string{"Body 1 and Body 2 cover the same ground"}
+		}
+		b, _ := json.Marshal(wire)
+		return &llm.Response{Content: string(b)}, nil
+	}
+
 	// Planner: return a deterministic JSON plan
 	if strings.Contains(system, "plan the structure") {
+		c.PlanCalls++
 		b, _ := json.Marshal(map[string]any{
 			"title":   "Mock Episode",
 			"summary": "A mock episode used to exercise the pipeline.",

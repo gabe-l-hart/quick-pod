@@ -106,7 +106,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		}
 
 		r.log("iteration %d/%d: writing script", iter, cfg.Pipeline.MaxIterations)
-		script, err := WriteScript(ctx, r.Primary, r.Prompts, r.Research.Topic, summary, r.Docs, issues, pc)
+		script, err := WriteScript(ctx, r.Primary, r.planChecker(), r.Prompts, r.Research.Topic, summary, r.Docs, issues, pc)
 		if err != nil {
 			return nil, fmt.Errorf("iteration %d: %w", iter, err)
 		}
@@ -186,6 +186,23 @@ func minWordsFor(cfg *config.Config) int {
 		return cfg.WordBudget()
 	}
 	return w
+}
+
+// planChecker builds the plan-duplication checker: the systemone decision
+// model when that path is configured, otherwise the critic LLM. It may
+// return nil (check skipped) when neither is available.
+func (r *Runner) planChecker() PlanChecker {
+	if r.Decision != nil && r.Cfg.Critic.Decision == "systemone" {
+		if model, ok := r.Decision.(interface {
+			CheckPlan(ctx context.Context, in decision.PlanInput) (bool, error)
+		}); ok {
+			return &systemonePlanChecker{model: model}
+		}
+	}
+	if r.Critic == nil {
+		return nil
+	}
+	return &llmPlanChecker{llm: r.Critic, registry: r.Prompts}
 }
 
 // Summarize condenses the research brief for the writer.

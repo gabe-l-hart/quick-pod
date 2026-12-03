@@ -81,7 +81,7 @@ func TestWriterAndParse(t *testing.T) {
 	}
 	m := mock.New(0)
 	cfg := pipelineConfig{TargetMinutes: 17, WordsPerMinute: 150, WordBudget: 2550}
-	script, err := WriteScript(context.Background(), m, promptReg, "test topic", "brief", nil, nil, cfg)
+	script, err := WriteScript(context.Background(), m, nil, promptReg, "test topic", "brief", nil, nil, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

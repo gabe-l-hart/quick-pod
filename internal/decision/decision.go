@@ -118,14 +118,17 @@ type questionSpec struct {
 	Criteria     any    `json:"criteria,omitempty"`
 }
 
+// answerType is one parsed systemone answer.
+type answerType struct {
+	Type       string  `json:"type"`
+	Noul       float64 `json:"noul"`
+	Choice     string  `json:"choice"`
+	Score      float64 `json:"score"`
+	Confidence float64 `json:"confidence"`
+}
+
 type systemoneResponse struct {
-	Answers map[string]struct {
-		Type       string  `json:"type"`
-		Noul       float64 `json:"noul"`
-		Choice     string  `json:"choice"`
-		Score      float64 `json:"score"`
-		Confidence float64 `json:"confidence"`
-	} `json:"answers"`
+	Answers map[string]answerType `json:"answers"`
 }
 
 // NewSystemone builds the adapter with sane defaults. verbose controls whether
@@ -145,44 +148,66 @@ func NewSystemone(baseURL, model, path, apiKey string, threshold float64, regist
 	return &Systemone{BaseURL: baseURL, Model: model, Path: path, APIKey: apiKey, Threshold: threshold, Prompts: registry, Criteria: DefaultCriteria(), HTTP: httpClient, Verbose: verbose}
 }
 
-// Decide posts the state to the decision endpoint.
-func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
-	if s.BaseURL == "" {
-		return nil, fmt.Errorf("systemone: base_url is empty")
-	}
+// PlanInput is the payload the plan-duplication check evaluates.
+type PlanInput struct {
+	Topic       string
+	PlanSummary string // rendered planned segments (kind, title, target words)
+}
+
+// CheckPlan asks the model whether the plan duplicates itself (two segments
+// covering the same ground). The verdict is driven by a single score question,
+// framed positively: a high score means the plan is clean. It returns true
+// when the plan appears to duplicate — that is, the model's score falls below
+// the model's threshold.
+func (s *Systemone) CheckPlan(ctx context.Context, in PlanInput) (bool, error) {
 	if s.Prompts == nil {
-		return nil, fmt.Errorf("systemone: prompts registry is required")
+		return false, fmt.Errorf("systemone: prompts registry is required")
 	}
-	if len(s.Criteria) == 0 {
-		return nil, fmt.Errorf("systemone: no criteria configured")
+	instructions, err := s.Prompts.Render(prompts.DecisionPlanDuplication, nil)
+	if err != nil {
+		return false, fmt.Errorf("systemone: %w", err)
 	}
 	state := in.Topic
-	if in.CritiqueSummary != "" {
-		state += "\n\nCritic summary: " + in.CritiqueSummary
+	if in.PlanSummary != "" {
+		state += "\n\nPlan:\n" + in.PlanSummary
 	}
-	if in.ScriptSummary != "" {
-		state += "\n\nScript:\n" + in.ScriptSummary
+	questions := map[string]questionSpec{
+		"plan_duplication": {
+			Type:         "score",
+			Instructions: instructions,
+			Criteria:     ScoreLevels,
+		},
+	}
+	answers, err := s.postQuestions(ctx, state, questions)
+	if err != nil {
+		return false, err
+	}
+	a, ok := answers["plan_duplication"]
+	if !ok {
+		return false, fmt.Errorf("systemone: no answer for question %q", "plan_duplication")
+	}
+	if a.Type != "score" {
+		return false, fmt.Errorf("systemone: unexpected answer type %q for question %q (want \"score\")", a.Type, "plan_duplication")
+	}
+	score := a.Score
+	if score < 0 {
+		score = 0
+	}
+	if score > 1 {
+		score = 1
+	}
+	return score < s.Threshold, nil
+}
+
+// postQuestions posts a state + question set to the decision endpoint and
+// returns the answers keyed by question name.
+func (s *Systemone) postQuestions(ctx context.Context, state string, questions map[string]questionSpec) (map[string]answerType, error) {
+	if s.BaseURL == "" {
+		return nil, fmt.Errorf("systemone: base_url is empty")
 	}
 	if len(state) > 4000 {
 		state = state[:4000] + " ... [truncated]"
 	}
-
-	// One question per criterion, all sharing the same state. The state
-	// expands at the beginning of the prompt, so every question hits the
-	// same prefix cache (Granite Switch and most open decision models).
-	questions := make(map[string]questionSpec, len(s.Criteria))
-	for _, c := range s.Criteria {
-		instructions, err := s.Prompts.Render(c.PromptName, nil)
-		if err != nil {
-			return nil, fmt.Errorf("systemone: %w", err)
-		}
-		questions[c.Name] = questionSpec{
-			Type:         "score",
-			Instructions: instructions,
-			Criteria:     ScoreLevels,
-		}
-	}
-
 	reqBody := systemoneRequest{
 		Model:     s.Model,
 		State:     state,
@@ -195,7 +220,6 @@ func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
 	if s.Verbose {
 		log.Printf("systemone request body: %s", string(payload))
 	}
-
 	url := strings.TrimRight(s.BaseURL, "/") + s.Path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(payload)))
 	if err != nil {
@@ -221,15 +245,54 @@ func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("systemone: parse response: %w (body: %s)", err, truncate(string(raw), 200))
 	}
+	return parsed.Answers, nil
+}
+
+// Decide posts the state to the decision endpoint.
+func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
+	if s.Prompts == nil {
+		return nil, fmt.Errorf("systemone: prompts registry is required")
+	}
+	if len(s.Criteria) == 0 {
+		return nil, fmt.Errorf("systemone: no criteria configured")
+	}
+	state := in.Topic
+	if in.CritiqueSummary != "" {
+		state += "\n\nCritic summary: " + in.CritiqueSummary
+	}
+	if in.ScriptSummary != "" {
+		state += "\n\nScript:\n" + in.ScriptSummary
+	}
+
+	// One question per criterion, all sharing the same state. The state
+	// expands at the beginning of the prompt, so every question hits the
+	// same prefix cache (Granite Switch and most open decision models).
+	questions := make(map[string]questionSpec, len(s.Criteria))
+	for _, c := range s.Criteria {
+		instructions, err := s.Prompts.Render(c.PromptName, nil)
+		if err != nil {
+			return nil, fmt.Errorf("systemone: %w", err)
+		}
+		questions[c.Name] = questionSpec{
+			Type:         "score",
+			Instructions: instructions,
+			Criteria:     ScoreLevels,
+		}
+	}
+
+	parsed, err := s.postQuestions(ctx, state, questions)
+	if err != nil {
+		return nil, err
+	}
 
 	// Apply the deterministic weighting in Go. The model never sees the
 	// weights or the threshold.
 	scores := make(map[string]float64, len(s.Criteria))
 	var weighted, weights float64
 	for _, c := range s.Criteria {
-		q, ok := parsed.Answers[c.Name]
+		q, ok := parsed[c.Name]
 		if !ok {
-			return nil, fmt.Errorf("systemone: no answer for question %q (body: %s)", c.Name, truncate(string(raw), 200))
+			return nil, fmt.Errorf("systemone: no answer for question %q", c.Name)
 		}
 		if q.Type != "score" {
 			return nil, fmt.Errorf("systemone: unexpected answer type %q for question %q (want \"score\")", q.Type, c.Name)

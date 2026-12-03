@@ -187,3 +187,94 @@ func TestSystemoneParseError(t *testing.T) {
 		t.Fatal("expected error for incomplete answers")
 	}
 }
+
+func TestSystemoneCheckPlanClean(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		if err := json.Unmarshal(raw, &req); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		questions, ok := req["questions"].(map[string]any)
+		if !ok || len(questions) != 1 {
+			t.Fatalf("expected 1 question, got %v", req["questions"])
+		}
+		q, ok := questions["plan_duplication"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing plan_duplication question: %v", questions)
+		}
+		if q["type"] != "score" {
+			t.Fatalf("question type = %v (want score)", q["type"])
+		}
+		state, _ := req["state"].(string)
+		if !strings.Contains(state, "Plan:") {
+			t.Fatalf("state missing plan: %.200s", state)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"answers":{"plan_duplication":{"type":"score","score":0.9}}}`)
+	}))
+	defer srv.Close()
+	model := NewSystemone(srv.URL+"/v1", "model-name", "/v1/systemone", "", 0.5, testRegistry(t), nil, false)
+	duplicated, err := model.CheckPlan(context.Background(), PlanInput{Topic: "t", PlanSummary: "1. [intro] Intro — ~200 words"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duplicated {
+		t.Fatal("expected clean plan")
+	}
+}
+
+func TestSystemoneCheckPlanDuplicated(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"answers":{"plan_duplication":{"type":"score","score":0.2}}}`)
+	}))
+	defer srv.Close()
+	model := NewSystemone(srv.URL+"/v1", "model-name", "/v1/systemone", "", 0.5, testRegistry(t), nil, false)
+	duplicated, err := model.CheckPlan(context.Background(), PlanInput{Topic: "t", PlanSummary: "1. [intro] Intro — ~200 words"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !duplicated {
+		t.Fatal("expected duplicated plan")
+	}
+}
+
+func TestSystemoneCheckPlanErrors(t *testing.T) {
+	// HTTP failure
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	model := NewSystemone(srv.URL+"/v1", "model-name", "/v1/systemone", "", 0.5, testRegistry(t), nil, false)
+	if _, err := model.CheckPlan(context.Background(), PlanInput{Topic: "t"}); err == nil {
+		t.Fatal("expected error on HTTP failure")
+	}
+
+	// missing answer
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"answers":{}}`)
+	}))
+	defer srv2.Close()
+	model2 := NewSystemone(srv2.URL+"/v1", "model-name", "/v1/systemone", "", 0.5, testRegistry(t), nil, false)
+	if _, err := model2.CheckPlan(context.Background(), PlanInput{Topic: "t"}); err == nil {
+		t.Fatal("expected error on missing answer")
+	}
+
+	// wrong answer type
+	srv3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"answers":{"plan_duplication":{"type":"choice","choice":"fails"}}}`)
+	}))
+	defer srv3.Close()
+	model3 := NewSystemone(srv3.URL+"/v1", "model-name", "/v1/systemone", "", 0.5, testRegistry(t), nil, false)
+	if _, err := model3.CheckPlan(context.Background(), PlanInput{Topic: "t"}); err == nil {
+		t.Fatal("expected error on wrong answer type")
+	}
+
+	// nil registry
+	if _, err := NewSystemone("http://127.0.0.1:1/v1", "m", "/v1/systemone", "", 0.5, nil, nil, false).CheckPlan(context.Background(), PlanInput{Topic: "t"}); err == nil {
+		t.Fatal("expected error when registry is nil")
+	}
+}

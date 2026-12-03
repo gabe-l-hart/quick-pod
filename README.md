@@ -65,11 +65,22 @@ export LLM_API_KEY=...
    Produces a cited Markdown brief.
 4. **Summarize** — the brief is condensed for the writer.
 5. **Plan & Write** — the writer first produces a markdown outline (title,
-   per-segment word targets ≤450 words, ≥3 body segments), then writes each
-   segment as raw markdown against its planned target. Each segment lands
-   near its target or is re-written once with deficit feedback. No JSON
-   schema is enforced at any step — the granite 8B degrades under constrained
-   decoding, so the writer stays out of that path entirely.
+   per-segment word targets ≤450 words, ≥3 body segments). The judge (the
+   independent critic LLM — or the systemone decision model when
+   `decision: "systemone"` is configured — then reviews the plan for
+   duplication between segments — segment scope, overlap, redundant bodies —
+   and if duplication is found the plan is re-planned once with the judge's
+   issues as feedback (advisory: a check failure or an unparseable verdict
+   never blocks the pipeline). Note the systemone path reports the
+   duplication verdict without concrete per-segment issues, so the re-plan
+   feedback in that case is a generic reminder to give each segment a
+   distinct job. Each segment is then written as raw markdown against its planned
+   target, with the earlier sections in context (the immediately previous
+   section in full, earlier sections as short excerpts) so the writer can flow
+   from where the last section left off. Each segment lands near its target or
+   is re-written once with deficit feedback. No JSON schema is enforced at any
+   step beyond the plan and the critic — the granite 8B degrades under
+   constrained decoding, so the writer stays out of that path entirely.
 6. **Critique** — the independent critic scores fit/accuracy/coverage/length/
    engagement via **constrained decoding** (OpenAI `response_format` or llama.cpp
    top-level `json_schema`; optional raw GBNF grammar).

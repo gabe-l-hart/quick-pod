@@ -10,7 +10,7 @@ func TestDefaultsRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptPlanSystem, ScriptPlanUser, ScriptSegmentSystem, ScriptSegmentUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement} {
+	for _, name := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptPlanSystem, ScriptPlanUser, ScriptPlanCheckSystem, ScriptPlanCheckUser, ScriptSegmentSystem, ScriptSegmentUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement, DecisionPlanDuplication} {
 		data := map[string]any{
 			"Topic": "test topic",
 			"Summary": "brief text",
@@ -34,6 +34,7 @@ func TestDefaultsRender(t *testing.T) {
 			"TargetWords": 600,
 			"Prior": "",
 			"Issues": "issue one",
+			"Segments": "1. [intro] Intro — ~200 words\n2. [body 1/3] Body 1 — ~400 words",
 		}
 		out, err := r.Render(name, data)
 		if err != nil {

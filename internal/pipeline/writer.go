@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gabe-l-hart/podcasts/internal/decision"
 	"github.com/gabe-l-hart/podcasts/internal/documents"
 	"github.com/gabe-l-hart/podcasts/internal/llm"
 	"github.com/gabe-l-hart/podcasts/internal/prompts"
@@ -37,6 +38,24 @@ var planSchema = map[string]any{
 		},
 	},
 	"required": []string{"title", "segments"},
+}
+
+// planCheckSchema is the constrained-decoding schema for the plan
+// duplication check.
+var planCheckSchema = map[string]any{
+	"title": "PlanDuplicationCheck",
+	"type":  "object",
+	"properties": map[string]any{
+		"duplicated": map[string]any{"type": "boolean"},
+		"issues":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+	},
+	"required": []string{"duplicated", "issues"},
+}
+
+// planCheck is the judge's verdict on a plan.
+type planCheck struct {
+	Duplicated bool     `json:"duplicated"`
+	Issues     []string `json:"issues"`
 }
 
 // docsSummary renders a compact summary of the user's documents.
@@ -129,8 +148,8 @@ func parseOutline(content string) *outline {
 		return nil
 	}
 	var raw struct {
-		Title   string `json:"title"`
-		Summary string `json:"summary"`
+		Title    string `json:"title"`
+		Summary  string `json:"summary"`
 		Segments []struct {
 			Kind  string  `json:"kind"`
 			Title string  `json:"title"`
@@ -182,12 +201,18 @@ func parseOutline(content string) *outline {
 	return out
 }
 
-// planEpisode asks the model for an outline. On any failure or degenerate
-// outline it falls back to a deterministic plan.
-func planEpisode(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, cfg pipelineConfig) *outline {
+// tryPlanEpisode asks the model for an outline. It returns nil when the call
+// or the parse fails or the outline is degenerate — callers decide what to do
+// (fall back, keep the previous plan, etc.). issues carries feedback from a
+// previous plan attempt (e.g. duplication complaints from the judge).
+func tryPlanEpisode(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, cfg pipelineConfig, issues []string) *outline {
 	system, err := registry.Render(prompts.ScriptPlanSystem, nil)
 	if err != nil {
-		return fallbackOutline(cfg.WordBudget, topic)
+		return nil
+	}
+	issuesText := ""
+	if len(issues) > 0 {
+		issuesText = strings.Join(issues, "\n")
 	}
 	user, err := registry.Render(prompts.ScriptPlanUser, map[string]any{
 		"Topic":          topic,
@@ -195,20 +220,21 @@ func planEpisode(ctx context.Context, llmClient LLM, registry *prompts.Registry,
 		"TargetMinutes":  cfg.TargetMinutes,
 		"WordBudget":     cfg.WordBudget,
 		"WordsPerMinute": cfg.WordsPerMinute,
+		"Issues":         issuesText,
 	})
 	if err != nil {
-		return fallbackOutline(cfg.WordBudget, topic)
+		return nil
 	}
 	resp, err := llmClient.Chat(ctx, []llm.Message{
 		{Role: "system", Content: system},
 		{Role: "user", Content: user},
 	}, llm.ChatOptions{ResponseFormat: planSchema})
 	if err != nil {
-		return fallbackOutline(cfg.WordBudget, topic)
+		return nil
 	}
 	plan := parseOutline(resp.Content)
 	if plan == nil {
-		return fallbackOutline(cfg.WordBudget, topic)
+		return nil
 	}
 	if strings.TrimSpace(plan.Title) == "" {
 		plan.Title = topic
@@ -216,40 +242,199 @@ func planEpisode(ctx context.Context, llmClient LLM, registry *prompts.Registry,
 	return plan
 }
 
-// priorBlock renders the previous sections as unambiguous quoted lines so the
-// model cannot echo them into its own output.
-func priorBlock(prior []string) string {
+// planEpisode asks the model for an outline. On any failure or degenerate
+// outline it falls back to a deterministic plan.
+func planEpisode(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, cfg pipelineConfig, issues []string) *outline {
+	if plan := tryPlanEpisode(ctx, llmClient, registry, topic, summary, cfg, issues); plan != nil {
+		return plan
+	}
+	return fallbackOutline(cfg.WordBudget, topic)
+}
+
+// PlanChecker is the independent llm-as-judge used to review a planned
+// episode for duplication between segments. It may be nil — the check is then
+// skipped entirely.
+type PlanChecker interface {
+	// DuplicationIssues returns the duplication issues found in plan, or nil
+	// if the plan is clean (or the check could not be performed — the check
+	// is advisory and never blocks the pipeline).
+	DuplicationIssues(ctx context.Context, topic string, plan *outline) []string
+}
+
+// planSegmentsText renders the planned segments as a compact list.
+func planSegmentsText(plan *outline) string {
+	var segs strings.Builder
+	for i, seg := range plan.Segments {
+		label := seg.Kind
+		if seg.Kind == "body" && seg.Total > 1 {
+			label = fmt.Sprintf("%s %d/%d", seg.Kind, seg.Index, seg.Total)
+		}
+		fmt.Fprintf(&segs, "%d. [%s] %s — ~%d words\n", i+1, label, seg.Title, seg.Words)
+	}
+	return segs.String()
+}
+
+// llmPlanChecker is the critic-LLM-backed plan check.
+type llmPlanChecker struct {
+	llm      LLM
+	registry *prompts.Registry
+}
+
+func (c *llmPlanChecker) DuplicationIssues(ctx context.Context, topic string, plan *outline) []string {
+	system, err := c.registry.Render(prompts.ScriptPlanCheckSystem, nil)
+	if err != nil {
+		return nil
+	}
+	user, err := c.registry.Render(prompts.ScriptPlanCheckUser, map[string]any{
+		"Topic":    topic,
+		"Segments": planSegmentsText(plan),
+	})
+	if err != nil {
+		return nil
+	}
+	resp, err := c.llm.Chat(ctx, []llm.Message{
+		{Role: "system", Content: system},
+		{Role: "user", Content: user},
+	}, llm.ChatOptions{ResponseFormat: planCheckSchema})
+	if err != nil {
+		return nil
+	}
+	check := parsePlanCheck(resp.Content)
+	if check == nil || !check.Duplicated || len(check.Issues) == 0 {
+		return nil
+	}
+	return check.Issues
+}
+
+// planCheckerModel is the slice of the decision model the systemone
+// implementation needs.
+type planCheckerModel interface {
+	CheckPlan(ctx context.Context, in decision.PlanInput) (bool, error)
+}
+
+// systemonePlanChecker is the systemone-backed plan check: the decision model
+// scores a single "is the plan free of duplication?" question (see
+// decision.CheckPlan) rather than returning free-text issues — the re-plan
+// feedback is a generic message in that case.
+type systemonePlanChecker struct {
+	model planCheckerModel
+}
+
+func (c *systemonePlanChecker) DuplicationIssues(ctx context.Context, topic string, plan *outline) []string {
+	in := decision.PlanInput{
+		Topic:       topic,
+		PlanSummary: planSegmentsText(plan),
+	}
+	duplicated, err := c.model.CheckPlan(ctx, in)
+	if err != nil || !duplicated {
+		return nil
+	}
+	return []string{"Segments appear to overlap — assign each segment a distinct job so the plan does not repeat itself."}
+}
+
+// parsePlanCheck extracts the judge's verdict from its (lenient) JSON output.
+func parsePlanCheck(content string) *planCheck {
+	content = strings.TrimSpace(content)
+	content = strings.TrimPrefix(content, "```json")
+	content = strings.TrimPrefix(content, "```")
+	content = strings.TrimSuffix(content, "```")
+	content = strings.TrimSpace(content)
+	start := strings.Index(content, "{")
+	end := strings.LastIndex(content, "}")
+	if start < 0 || end <= start {
+		return nil
+	}
+	var check planCheck
+	if err := json.Unmarshal([]byte(content[start:end+1]), &check); err != nil {
+		return nil
+	}
+	return &check
+}
+
+// priorSection is one already-written section, carried into later segments'
+// prompts for continuity.
+type priorSection struct {
+	Kind  string
+	Title string
+	Text  string
+	Index int // body segments: 1-based index
+	Total int // body segments: total body segments
+}
+
+const (
+	// priorFullWords caps the immediately previous section's text.
+	priorFullWords = 450
+	// priorExcerptWords caps earlier sections' excerpts.
+	priorExcerptWords = 150
+)
+
+func boundedWords(text string, maxWords int) string {
+	words := strings.Fields(text)
+	if len(words) <= maxWords {
+		return text
+	}
+	return strings.Join(words[:maxWords], " ") + " …"
+}
+
+// priorBlock renders previously written sections for continuity. The immediately
+// previous section is included in full (capped at the per-segment ceiling);
+// earlier sections are short excerpts so the prompt stays bounded.
+func priorBlock(prior []priorSection) string {
 	if len(prior) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	for _, line := range prior {
-		b.WriteString("- ")
-		b.WriteString(line)
-		b.WriteByte('\n')
+	for i, p := range prior {
+		label := p.Kind
+		if p.Kind == "body" && p.Total > 1 {
+			label = fmt.Sprintf("%s %d/%d", p.Kind, p.Index, p.Total)
+		}
+		maxWords := priorExcerptWords
+		if i == len(prior)-1 {
+			maxWords = priorFullWords
+		}
+		fmt.Fprintf(&b, "[%s] %s\n%s\n\n", label, p.Title, boundedWords(p.Text, maxWords))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
 // WriteScript produces one script from the brief. It plans the episode (one
-// call), then writes each segment as raw markdown against its planned target,
-// stitching the pieces together.
-func WriteScript(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, issues []string, cfg pipelineConfig) (*Script, error) {
-	plan := planEpisode(ctx, llmClient, registry, topic, summary, cfg)
+// call), the judge reviews the plan for duplication (advisory; on duplication
+// the plan is re-planned once with the judge's issues), then each segment is
+// written as raw markdown against its planned target with the earlier
+// sections in context, stitching the pieces together.
+//
+// judge is the independent llm-as-judge used for the duplication check
+// (typically the critic LLM; the systemone decision model when the decision
+// path is "systemone"). It may be nil — the check is then skipped.
+func WriteScript(ctx context.Context, llmClient LLM, judge PlanChecker, registry *prompts.Registry, topic, summary string, docs []documents.Document, issues []string, cfg pipelineConfig) (*Script, error) {
+	plan := planEpisode(ctx, llmClient, registry, topic, summary, cfg, nil)
+	if judge != nil {
+		if dupIssues := judge.DuplicationIssues(ctx, topic, plan); len(dupIssues) > 0 {
+			// Re-plan once with the judge's feedback. If the re-plan fails,
+			// keep the original plan — the check is advisory and never
+			// blocks the pipeline.
+			if replanned := tryPlanEpisode(ctx, llmClient, registry, topic, summary, cfg, dupIssues); replanned != nil {
+				plan = replanned
+			}
+		}
+	}
 
 	var segments []Segment
-	var prior []string
+	var prior []priorSection
 	for _, spec := range plan.Segments {
 		seg, err := writeSegmentWithBudget(ctx, llmClient, registry, topic, summary, docs, spec, prior, issues, cfg)
 		if err != nil {
 			return nil, err
 		}
 		segments = append(segments, *seg)
-		title := strings.TrimSpace(spec.Title)
-		if title == "" {
-			title = seg.Kind
-		}
-		prior = append(prior, fmt.Sprintf("%s: %s", spec.Kind, title))
+		prior = append(prior, priorSection{
+			Kind:  spec.Kind,
+			Title: seg.Title,
+			Text:  seg.Text,
+			Index: spec.Index,
+			Total: spec.Total,
+		})
 	}
 
 	// re-derive approx_sec from word count
@@ -266,7 +451,7 @@ func WriteScript(ctx context.Context, llmClient LLM, registry *prompts.Registry,
 
 // writeSegmentWithBudget writes one segment, re-writing it once with explicit
 // deficit feedback if the draft falls far below its word budget.
-func writeSegmentWithBudget(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, spec plannedSegment, prior []string, issues []string, cfg pipelineConfig) (*Segment, error) {
+func writeSegmentWithBudget(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, spec plannedSegment, prior []priorSection, issues []string, cfg pipelineConfig) (*Segment, error) {
 	iss := issues
 	for attempt := 1; attempt <= 2; attempt++ {
 		seg, err := writeSegment(ctx, llmClient, registry, topic, summary, docs, spec, prior, iss, cfg)
@@ -283,7 +468,7 @@ func writeSegmentWithBudget(ctx context.Context, llmClient LLM, registry *prompt
 }
 
 // writeSegment produces one segment of the episode.
-func writeSegment(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, spec plannedSegment, prior []string, issues []string, cfg pipelineConfig) (*Segment, error) {
+func writeSegment(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, spec plannedSegment, prior []priorSection, issues []string, cfg pipelineConfig) (*Segment, error) {
 	system, err := registry.Render(prompts.ScriptSegmentSystem, nil)
 	if err != nil {
 		return nil, err
