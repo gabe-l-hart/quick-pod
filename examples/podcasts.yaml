@@ -78,6 +78,16 @@ paths:
   output_dir: ""  # default: $QUICK_POD_HOME/out
   cache_dir: ""   # default: $QUICK_POD_HOME/cache (optional)
 
+# ---------- SERVER (REST API) ----------
+# The embedded REST server for creating/listing episodes and streaming audio.
+# Used by `quick-pod --serve` and `quick-pod-server`.
+server:
+  addr: ":8080"              # listen address
+  allow_cors: true            # enable CORS for browser clients
+  read_timeout: "15s"
+  write_timeout: "30s"
+  # static_dir: "./web"      # optional: serve static files at /
+
 # ---------- PROMPTS (optional) ----------
 # Override any baked-in prompt. Priority: inline > file > default.
 # prompts:

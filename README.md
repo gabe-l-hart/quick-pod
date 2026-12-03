@@ -184,14 +184,214 @@ local. Local TTS options (see PLAN.md §6.6): Pocket TTS (lightest, best on-devi
 Kokoro-82M (natural, cheap CPU), Qwen3-TTS (highest quality, GPU-friendly),
 Chatterbox. Do not run TTS on Termux/Android — use a LAN machine.
 
+## REST server
+
+The same binary can run as a REST backend, and a standalone `quick-pod-server`
+binary is also built:
+
+```
+# either entry point works
+./quick-pod --serve --addr :8080
+./quick-pod-server --addr :8080 --config ./podcasts.yaml
+
+# build both
+make          # produces ./quick-pod and ./quick-pod-server
+```
+
+### Creating episodes
+
+The POST body mirrors the CLI flags 1:1:
+
+```bash
+curl -X POST http://localhost:8080/api/episodes \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "topic": "quantum error correction",
+    "docs": ["1706.03762", "https://example.com/paper.pdf"],
+    "mock": true,
+    "force": false,
+    "dry_run": false,
+    "force_render": false,
+    "update_phase": ""
+  }'
+# → 202 Accepted
+# {
+#   "job_id": "47bd2cc...",
+#   "episode_id": "quantum-error-co-1a2b3c4d",
+#   "prompt_hash": "1a2b3c4d...",
+#   "status": "pending"
+# }
+```
+
+Fields map directly to CLI:
+
+| JSON key       | CLI flag          | notes |
+| -------------- | ----------------- | ----- |
+| `topic`        | `--topic`         | required |
+| `docs`         | `--docs` (repeat) | local paths, URLs, arXiv IDs |
+| `dry_run`      | `--dry-run`       | skips TTS |
+| `mock`         | `--mock`          | offline deterministic LLM |
+| `force`        | `--force`         | overwrite existing episode with same hash |
+| `force_render` | `--force-render`  | render audio even on FAIL |
+| `update_phase` | `--update`        | `research` \| `script` \| `render` |
+
+Creation is async: the handler queues a job, runs `cli.Run` in a goroutine,
+and returns `202` with a `job_id`. Poll `GET /api/jobs/{id}` for progress and
+logs. Conflict without `force`/`update_phase` returns `409`.
+
+```bash
+curl http://localhost:8080/api/jobs/$JOB_ID | jq
+# { "id": ..., "status": "running"|"completed"|"failed", "logs": [...] }
+```
+
+### Listing & inspecting episodes
+
+Episodes are stored on disk exactly as the CLI writes them
+(`$QUICK_POD_HOME/out/<episode-id>/` with `meta.json`, `script.json`,
+`research.json`, `critique.json`, `audio.wav`). The server scans that directory:
+
+```bash
+get /api/episodes                    # list, with ?search=&has_audio=&limit=&offset=
+get /api/episodes/{id}               # detail: meta + script + research + critique
+get /api/episodes/{id}/meta          # raw meta.json
+get /api/episodes/{id}/script        # script.json (or markdown fallback)
+get /api/episodes/{id}/research      # research.json / research.md
+get /api/episodes/{id}/critique      # critique.json
+get /api/episodes/{id}/iterations    # all iterations
+get /api/episodes/{id}/iterations/1  # single iteration
+delete /api/episodes/{id}            # remove from disk
+```
+
+```bash
+curl http://localhost:8080/api/episodes | jq
+curl http://localhost:8080/api/episodes/quantum-error-co-1a2b3c4d | jq
+curl http://localhost:8080/api/episodes/quantum-error-co-1a2b3c4d/script | jq
+```
+
+### Playing audio — streaming endpoints
+
+Three endpoints serve the same audio file; pick the one that fits the client:
+
+#### 1. HTTP Range (recommended for browsers)
+
+```
+GET /api/episodes/{id}/audio
+```
+
+This is the primary playback endpoint. It serves the episode's
+`audio.wav` (or `audio.mp3` etc.) via `http.ServeContent`, which handles
+`Range: bytes=...`, `If-Modified-Since`, `ETag`, `206 Partial Content`,
+and `HEAD` automatically. Point an `<audio>` tag at it:
+
+```html
+<audio controls src="/api/episodes/quantum-error-co-1a2b3c4d/audio"></audio>
+```
+
+Browsers use Range for seeking, preloading, and caching. It is the correct
+choice for almost all playback. Example:
+
+```bash
+# full download
+curl http://localhost:8080/api/episodes/$ID/audio -o episode.wav
+# seek to 1 MiB offset
+curl -H "Range: bytes=1048576-" http://localhost:8080/api/episodes/$ID/audio -o tail.wav
+# HEAD for metadata
+curl -I http://localhost:8080/api/episodes/$ID/audio
+```
+
+#### 2. Chunked streaming
+
+```
+GET /api/episodes/{id}/stream?chunk_size=32768&delay_ms=0
+```
+
+Sequential `Transfer-Encoding: chunked` with `Cache-Control: no-cache`.
+Useful for `curl | mpv -` or for future live-generation where the file is
+still being written. Each chunk is flushed immediately so playback can start
+before the transfer completes.
+
+#### 3. WebSocket
+
+```
+GET /api/episodes/{id}/ws        (Upgrade: websocket)
+GET /api/episodes/{id}/audio/ws  (alias)
+```
+
+WebSocket is *not* needed for simple playback — HTTP Range is better — but
+is provided for cases that need bidirectional control or that are behind
+intermediaries blocking Range. The minimal RFC 6455 implementation (no
+external deps) multiplexes binary and JSON frames:
+
+- **Server → client:** binary frames = raw audio chunks; text frames = JSON
+  control messages `{type: "hello"|"progress"|"done"|"error", ...}`.
+- **Client → server:** text frames = JSON `{action: "play"|"pause"|"seek"|"stop", position?: number}`.
+
+Non-WebSocket `GET` to the same path returns JSON usage info (`?info=1`).
+
+Example with `websocat`:
+
+```bash
+websocat ws://localhost:8080/api/episodes/$ID/ws > episode.wav
+# with offset seek
+websocat "ws://localhost:8080/api/episodes/$ID/ws?offset=1048576" > tail.wav
+```
+
+Example browser JS:
+
+```js
+const ws = new WebSocket(`ws://localhost:8080/api/episodes/${id}/ws`);
+ws.binaryType = 'arraybuffer';
+ws.onmessage = (ev) => {
+  if (typeof ev.data === 'string') {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'hello') console.log('stream', msg);
+  } else {
+    // ev.data is ArrayBuffer with audio bytes
+    audioBuffer.append(ev.data);
+  }
+};
+// controls
+ws.send(JSON.stringify({action: 'pause'}));
+ws.send(JSON.stringify({action: 'seek', position: 1048576}));
+```
+
+For production, swapping the minimal upgrader for `gorilla/websocket` or
+`coder/websocket` is a drop-in change — the wire protocol is unchanged.
+
+### Server config
+
+`server:` in `podcasts.yaml` (see `examples/podcasts.yaml`):
+
+```yaml
+server:
+  addr: ":8080"
+  allow_cors: true
+  read_timeout: "15s"
+  write_timeout: "30s"
+  static_dir: "./web"   # optional: serve static files at /
+```
+
+All values are validated at startup.
+
+### Choosing the right audio endpoint
+
+| Use case | Recommended endpoint | why |
+| -------- | -------------------- | --- |
+| `<audio>` tag, native player, seek | `GET /audio` (Range) | browser-native, cached, seekable |
+| CLI pipe, live tail | `GET /stream` | chunked, no Range needed |
+| Bidirectional control, pause/seek over one connection, firewall that strips Range | `WS /ws` | full duplex, server can push while generating |
+
+Unless you need WebSocket's duplex control, **use HTTP Range**.
+
 ## Architecture
 
 ```
-cmd/podcast/main.go          entry point
+cmd/podcast/main.go          entry point (CLI + --serve)
+cmd/server/main.go           standalone REST server binary
 internal/
   home/                      QUICK_POD_HOME resolution (platform dirs, env override)
   cli/                       orchestration (flags → pipeline → render → artifacts)
-  config/                    one config file, env expansion, validation
+  config/                    one config file, env expansion, validation (incl. server:)
   episode/                   hash-based episode ID & conflict detection
   prompts/                   centralized, configurable prompts (baked-in defaults)
   llm/                       OpenAI-compatible chat client (retries, tool calling, constrained decoding)
@@ -203,6 +403,7 @@ internal/
   tts/                       /v1/audio/speech client + chunking
   audio/                     WAV parse/concat
   artifacts/                 script/research/critique/meta writers
+  server/                    REST backend (episodes, jobs, audio Range/stream/WS)
   mock/                      deterministic offline LLM (dev mode)
 ```
 

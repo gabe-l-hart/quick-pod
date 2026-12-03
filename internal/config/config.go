@@ -115,6 +115,15 @@ type PromptsConfig struct {
 	Files     map[string]string `yaml:"files" json:"files"`         // paths to prompt files
 }
 
+// ServerConfig tunes the embedded REST server.
+type ServerConfig struct {
+	Addr         string `yaml:"addr" json:"addr"`                   // listen address, e.g. ":8080" (default ":8080")
+	AllowCORS    bool   `yaml:"allow_cors" json:"allow_cors"`       // enable permissive CORS headers
+	ReadTimeout  string `yaml:"read_timeout" json:"read_timeout"`   // e.g. "5s" (default "15s")
+	WriteTimeout string `yaml:"write_timeout" json:"write_timeout"` // e.g. "10s" (default "30s")
+	StaticDir    string `yaml:"static_dir" json:"static_dir"`       // optional directory to serve at /
+}
+
 // Config is the root configuration object.
 type Config struct {
 	LLM      LLMConfig      `yaml:"llm" json:"llm"`
@@ -125,6 +134,7 @@ type Config struct {
 	Pipeline PipelineConfig `yaml:"pipeline" json:"pipeline"`
 	Paths    PathsConfig    `yaml:"paths" json:"paths"`
 	Prompts  PromptsConfig  `yaml:"prompts" json:"prompts"`
+	Server   ServerConfig   `yaml:"server" json:"server"`
 }
 
 // envVarRe matches ${VAR} references in the raw file.
@@ -144,6 +154,7 @@ func Default() *Config {
 		Sources:  SourcesConfig{Arxiv: true},
 		Pipeline: PipelineConfig{MaxIterations: 4, TargetMinutes: 17, WordsPerMinute: 150, PassThreshold: 0.8, MaxResearchSteps: 8, TimeBudget: "10m"},
 		Paths:    PathsConfig{OutputDir: home.OutputDir(), CacheDir: home.CacheDir()},
+		Server:   ServerConfig{Addr: ":8080", ReadTimeout: "15s", WriteTimeout: "30s"},
 	}
 }
 
@@ -211,6 +222,15 @@ func (c *Config) normalize() {
 	}
 	if c.Pipeline.TimeBudget == "" {
 		c.Pipeline.TimeBudget = "10m"
+	}
+	if c.Server.Addr == "" {
+		c.Server.Addr = ":8080"
+	}
+	if c.Server.ReadTimeout == "" {
+		c.Server.ReadTimeout = "15s"
+	}
+	if c.Server.WriteTimeout == "" {
+		c.Server.WriteTimeout = "30s"
 	}
 	if c.TTS.Format == "" {
 		c.TTS.Format = "wav"
@@ -321,6 +341,15 @@ func (c *Config) Validate() error {
 	}
 	if d, err := time.ParseDuration(c.Pipeline.TimeBudget); err != nil || d <= 0 {
 		return fmt.Errorf("pipeline.time_budget must be a positive duration (e.g. \"10m\"): %v", err)
+	}
+	if c.Server.Addr == "" {
+		return fmt.Errorf("server.addr must not be empty")
+	}
+	if _, err := time.ParseDuration(c.Server.ReadTimeout); err != nil {
+		return fmt.Errorf("server.read_timeout: %w", err)
+	}
+	if _, err := time.ParseDuration(c.Server.WriteTimeout); err != nil {
+		return fmt.Errorf("server.write_timeout: %w", err)
 	}
 	// prompts
 	for name, file := range c.Prompts.Files {
