@@ -74,6 +74,12 @@ type TTSConfig struct {
 	// some models (e.g. Qwen3-TTS) for the ICL (in-context learning) mode.
 	// Leave empty to skip the ICL mode (the speaker embedding is still used).
 	SpeakerRefText string `yaml:"speaker_ref_text" json:"speaker_ref_text"`
+	// BatchSize caps the number of concurrent TTS requests. The TTS model
+	// itself limits how many clips can be rendered at once, so this is a
+	// fixed concurrency bound. When no speaker_ref is configured the first
+	// chunk is rendered in isolation to seed the voice clone, and the
+	// remaining chunks are batched at this concurrency.
+	BatchSize int `yaml:"batch_size" json:"batch_size"` // default 4
 }
 
 // SearchConfig configures the general (non-arxiv) search provider.
@@ -151,7 +157,7 @@ func Default() *Config {
 			SchemaStyle: "llamacpp",
 		},
 		Search:   SearchConfig{Provider: "none", MaxResults: 8},
-		TTS:      TTSConfig{MaxChars: 500},
+		TTS:      TTSConfig{MaxChars: 500, BatchSize: 4},
 		Sources:  SourcesConfig{Arxiv: true},
 		Pipeline: PipelineConfig{MaxIterations: 4, TargetMinutes: 17, WordsPerMinute: 150, PassThreshold: 0.8, MaxResearchSteps: 8, TimeBudget: "10m"},
 		Paths:    PathsConfig{OutputDir: home.OutputDir(), CacheDir: home.CacheDir()},
@@ -242,6 +248,9 @@ func (c *Config) normalize() {
 	if c.TTS.MaxChars == 0 {
 		c.TTS.MaxChars = 500
 	}
+	if c.TTS.BatchSize == 0 {
+		c.TTS.BatchSize = 4
+	}
 	if c.Paths.OutputDir == "" {
 		c.Paths.OutputDir = home.OutputDir()
 	}
@@ -307,6 +316,9 @@ func (c *Config) Validate() error {
 	}
 	if c.TTS.MaxChars < 50 || c.TTS.MaxChars > 4096 {
 		return fmt.Errorf("tts.max_chars must be in [50, 4096], got %d", c.TTS.MaxChars)
+	}
+	if c.TTS.BatchSize < 1 || c.TTS.BatchSize > 32 {
+		return fmt.Errorf("tts.batch_size must be in [1, 32], got %d", c.TTS.BatchSize)
 	}
 	if c.TTS.SpeakerRef != "" {
 		if _, err := os.Stat(c.TTS.SpeakerRef); err != nil {

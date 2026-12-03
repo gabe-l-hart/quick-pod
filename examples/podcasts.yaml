@@ -48,6 +48,9 @@ tts:
                                            # differently-seeded random speaker
   # speaker_ref_text: "The words spoken in the reference clip."  # transcript for ICL mode
                                            # (optional; speaker embedding works without it)
+  # batch_size: 4                          # max concurrent TTS requests; when speaker_ref is
+                                           # unset the first chunk is rendered in isolation to
+                                           # seed self-cloning, the rest are batched at this limit
 
 # ---------- SEARCH / SOURCES ----------
 search:

@@ -53,6 +53,22 @@ func New(baseURL, apiKey, model, voice, format string, speed float64, verbose bo
 	return &Client{BaseURL: baseURL, APIKey: apiKey, Model: model, Voice: voice, Format: format, Speed: speed, HTTP: &http.Client{Timeout: 5 * time.Minute}, Verbose: verbose}
 }
 
+// Clone returns a shallow copy of the client with its SpeakerRef bytes
+// duplicated, suitable for concurrent use. The underlying http.Client is
+// shared (it is safe for concurrent use).
+func (c *Client) Clone() *Client {
+	nc := *c
+	if len(c.SpeakerRef) > 0 {
+		nc.SpeakerRef = append([]byte(nil), c.SpeakerRef...)
+	}
+	return &nc
+}
+
+// DefaultBatchSize is the default parallelism limit for concurrent TTS
+// requests. It reflects the batch capacity of the TTS model itself; callers
+// should not exceed it without risking server overload or degraded quality.
+const DefaultBatchSize = 4
+
 // Synthesize renders one chunk of text and returns the audio bytes.
 func (c *Client) Synthesize(ctx context.Context, text string) ([]byte, error) {
 	if c.BaseURL == "" {

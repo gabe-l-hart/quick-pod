@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gabe-l-hart/podcasts/internal/artifacts"
@@ -480,45 +481,91 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 	if maxChars <= 0 {
 		maxChars = tts.DefaultMaxChars
 	}
+	batchSize := cfg.TTS.BatchSize
+	if batchSize <= 0 {
+		batchSize = tts.DefaultBatchSize
+	}
 
 	var queue []string
 	for _, seg := range script.Segments {
 		queue = append(queue, tts.Chunks(seg.Text, maxChars)...)
 	}
 
-	// If no pre-configured voice is set, use the first rendered chunk as
-	// the clone sample for all subsequent chunks. This pins the voice to
-	// the first chunk's timbre instead of letting each request be rendered
-	// with a differently-seeded random speaker.
-	var selfCloneRef []byte
-	var selfCloneText string
-	useSelfClone := cfg.TTS.SpeakerRef == ""
+	if len(queue) == 0 {
+		return "", "", 0, 0, fmt.Errorf("no TTS chunks")
+	}
 
-	parts := make([][]byte, 0, len(queue))
-	for i, chunk := range queue {
+	// Self-clone handling (a): when no speaker_ref is configured the first
+	// chunk is rendered without a reference and its audio is used as the
+	// reference for all subsequent chunks. That first request must happen in
+	// isolation — it cannot be batched with others, otherwise the batched
+	// requests would race to set or miss the reference voice, producing a
+	// voice swap. We render it synchronously, capture its audio, then batch
+	// the remainder with a fixed concurrency limit (b) given by batchSize.
+	useSelfClone := cfg.TTS.SpeakerRef == ""
+	var parts [][]byte
+
+	if useSelfClone {
+		// Isolated first chunk.
+		first := queue[0]
 		if ctx.Err() != nil {
 			return "", "", 0, 0, ctx.Err()
 		}
-		logf("tts: chunk %d/%d (%d chars)", i+1, len(queue), len(chunk))
-		if useSelfClone && selfCloneRef != nil {
-			client.SpeakerRef = selfCloneRef
-			client.SpeakerRefText = selfCloneText
-		}
-		audioBytes, err := synthVerified(ctx, client, chunk, wpm, format, 0, logf)
+		logf("tts: chunk 1/%d (%d chars) [isolated for self-clone]", len(queue), len(first))
+		// Ensure no stale reference is sent for the seed render.
+		client.SpeakerRef = nil
+		client.SpeakerRefText = ""
+		audioBytes, err := synthVerified(ctx, client, first, wpm, format, 0, logf)
 		if err != nil {
-			return "", "", 0, 0, fmt.Errorf("chunk %d: %w", i+1, err)
+			return "", "", 0, 0, fmt.Errorf("chunk 1: %w", err)
 		}
 		parts = append(parts, audioBytes)
-		if useSelfClone && selfCloneRef == nil {
-			selfCloneRef = make([]byte, len(audioBytes))
-			copy(selfCloneRef, audioBytes)
-			selfCloneText = chunk
-			if len(queue) > 1 {
-				logf("tts: captured first chunk as speaker reference (%d bytes) for self-cloning", len(selfCloneRef))
+		selfCloneRef := make([]byte, len(audioBytes))
+		copy(selfCloneRef, audioBytes)
+		selfCloneText := first
+		if len(queue) > 1 {
+			logf("tts: captured first chunk as speaker reference (%d bytes) for self-cloning", len(selfCloneRef))
+		}
+		if len(queue) == 1 {
+			// Single chunk — nothing to batch.
+			goto merge
+		}
+		// Seed the clone for all parallel workers. We set it on the base
+		// client and each worker will Clone() it, so no concurrent mutation
+		// occurs after this point (hadRef == true for all remaining calls).
+		client.SpeakerRef = selfCloneRef
+		client.SpeakerRefText = selfCloneText
+		// Parallelize the remaining chunks.
+		remaining := queue[1:]
+		remParts, err := synthesizeParallel(ctx, client, remaining, wpm, format, batchSize, len(queue), 1, logf)
+		if err != nil {
+			return "", "", 0, 0, err
+		}
+		parts = append(parts, remParts...)
+	} else {
+		// No self-clone needed — all chunks can be batched from the start.
+		if len(queue) == 1 {
+			// Single chunk still benefits from the unified path but we can
+			// avoid parallel overhead.
+			if ctx.Err() != nil {
+				return "", "", 0, 0, ctx.Err()
+			}
+			logf("tts: chunk 1/1 (%d chars)", len(queue[0]))
+			audioBytes, err := synthVerified(ctx, client, queue[0], wpm, format, 0, logf)
+			if err != nil {
+				return "", "", 0, 0, fmt.Errorf("chunk 1: %w", err)
+			}
+			parts = append(parts, audioBytes)
+		} else {
+			var err error
+			parts, err = synthesizeParallel(ctx, client, queue, wpm, format, batchSize, len(queue), 0, logf)
+			if err != nil {
+				return "", "", 0, 0, err
 			}
 		}
 	}
 
+merge:
 	outPath := filepath.Join(episodeDir, "audio."+format)
 	if format != "wav" {
 		return "", "", 0, 0, fmt.Errorf("format %q requires ffmpeg-based assembly (not yet implemented; use wav)", format)
@@ -536,6 +583,94 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 	}
 	logf("tts: rendered %.1f seconds of audio (%d parts)", seconds, len(parts))
 	return outPath, format, len(parts), seconds, nil
+}
+
+// synthesizeParallel renders chunks with bounded concurrency (batchSize).
+// It preserves order: results[i] corresponds to chunks[i]. Each worker
+// clones the base client so that SpeakerRef reads are not racy — the base
+// client's SpeakerRef is immutable after the self-clone isolation phase.
+// logf is called under a mutex so concurrent workers do not interleave log
+// lines. Cancellation via ctx (or first error) stops remaining workers.
+func synthesizeParallel(ctx context.Context, baseClient *tts.Client, chunks []string, wpm int, format string, batchSize int, total int, offset int, logf func(string, ...any)) ([][]byte, error) {
+	if len(chunks) == 0 {
+		return nil, nil
+	}
+	if batchSize <= 0 {
+		batchSize = tts.DefaultBatchSize
+	}
+	if batchSize > len(chunks) {
+		batchSize = len(chunks)
+	}
+
+	results := make([][]byte, len(chunks))
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	sem := make(chan struct{}, batchSize)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	var logMu sync.Mutex
+
+	safeLogf := func(f string, a ...any) {
+		if logf == nil {
+			return
+		}
+		logMu.Lock()
+		logf(f, a...)
+		logMu.Unlock()
+	}
+	// Inner log for synthVerified truncation messages — also synchronized.
+	safeInnerLogf := func(f string, a ...any) {
+		safeLogf(f, a...)
+	}
+
+	for i, chunk := range chunks {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, text string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			if ctx.Err() != nil {
+				return
+			}
+			globalIdx := offset + idx + 1
+			safeLogf("tts: chunk %d/%d (%d chars)", globalIdx, total, len(text))
+
+			// Clone the client per goroutine to avoid concurrent map/slice header
+			// races on SpeakerRef. The clone's SpeakerRef is a copy of the
+			// already-set reference (or nil), and hadRef will be true for all
+			// parallel calls so no mutation occurs.
+			client := baseClient.Clone()
+			data, err := synthVerified(ctx, client, text, wpm, format, 0, safeInnerLogf)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("chunk %d: %w", globalIdx, err)
+					cancel()
+				}
+				return
+			}
+			if firstErr == nil {
+				results[idx] = data
+			}
+		}(i, chunk)
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return results, nil
 }
 
 // synthVerified renders text via the TTS endpoint and checks that the returned
