@@ -103,6 +103,207 @@ function toast(msg, kind="") {
   setTimeout(()=> el.remove(), 4000);
 }
 
+// --- client-side clipboard (user's pastebuffer, NOT server) ---
+// navigator.clipboard requires a SecureContext (https:// or localhost).
+// On http://192.168.x.x LAN dev servers isSecureContext === false, so the
+// Async Clipboard API is unavailable and we must fall back synchronously to
+// document.execCommand('copy') which still works in insecure contexts, but
+// only if called *synchronously* inside the click handler's user activation.
+function tryExecCopy(text) {
+  // Strategy 1: hidden textarea — most reliable for insecure http://
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    // don't use display:none; keep it selectable
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "0";
+    ta.style.left = "0";
+    ta.style.width = "2em";
+    ta.style.height = "2em";
+    ta.style.padding = "0";
+    ta.style.border = "none";
+    ta.style.outline = "none";
+    ta.style.boxShadow = "none";
+    ta.style.background = "transparent";
+    ta.style.opacity = "0.01";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, 999999);
+    const ok = document.execCommand("copy");
+    ta.remove();
+    if (ok) return true;
+  } catch (_) {}
+  // Strategy 2: select via Range (works for some browsers when textarea fails)
+  try {
+    const range = document.createRange();
+    const sel = window.getSelection();
+    // create temp pre to select
+    const div = document.createElement("div");
+    div.textContent = text;
+    div.style.position = "fixed";
+    div.style.top = "0";
+    div.style.left = "0";
+    div.style.whiteSpace = "pre-wrap";
+    div.style.opacity = "0.01";
+    document.body.appendChild(div);
+    range.selectNodeContents(div);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const ok2 = document.execCommand("copy");
+    sel.removeAllRanges();
+    div.remove();
+    if (ok2) return true;
+  } catch (_) {}
+  return false;
+}
+
+function showManualCopyDialog(text) {
+  // Ultimate fallback for http://pgx / http://192.168.x.x where both
+  // navigator.clipboard and execCommand are blocked. Shows the text
+  // selected so the user can press Ctrl+C / ⌘C — this always works.
+  let dlg = document.getElementById("manual-copy-dlg");
+  if (!dlg) {
+    dlg = document.createElement("div");
+    dlg.id = "manual-copy-dlg";
+    dlg.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.45);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:20px";
+    dlg.innerHTML = `<div style="background:var(--bg-elevated, #fff);border:1px solid var(--border, #e7e5e4);border-radius:16px;max-width:720px;width:100%;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 10px 30px rgba(0,0,0,0.2)">
+      <div style="padding:16px 18px;border-bottom:1px solid var(--border, #e7e5e4);display:flex;justify-content:space-between;align-items:center;gap:12px">
+        <strong style="font-size:14px">Copy manually — press Ctrl+C / ⌘C</strong>
+        <button type="button" id="manual-copy-close" class="btn btn-ghost btn-sm">Close</button>
+      </div>
+      <div style="padding:14px;display:flex;flex-direction:column;gap:8px;min-height:0;flex:1">
+        <div style="font-size:12px;color:var(--text-muted, #78716c)">Browser blocked automatic copy on insecure <code>http://</code> (e.g. <code>http://pgx:9696</code>). Text is selected below — copy with <span class="kbd">Ctrl+C</span> then <span class="kbd">Esc</span> to close.</div>
+        <textarea id="manual-copy-ta" readonly style="width:100%;flex:1;min-height:220px;max-height:50vh;padding:12px;border:1px solid var(--border, #e7e5e4);border-radius:10px;background:var(--bg, #fcfcf9);font-family:var(--font-mono, monospace);font-size:12.5px;white-space:pre;overflow:auto;resize:vertical"></textarea>
+        <div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" id="manual-copy-select" class="btn btn-ghost btn-sm">Select all</button><button type="button" id="manual-copy-done" class="btn btn-primary btn-sm">Done</button></div>
+      </div>
+    </div>`;
+    document.body.appendChild(dlg);
+    const close = () => { dlg.style.display = "none"; };
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) close(); });
+    dlg.querySelector("#manual-copy-close").addEventListener("click", close);
+    dlg.querySelector("#manual-copy-done").addEventListener("click", close);
+    dlg.querySelector("#manual-copy-select").addEventListener("click", () => {
+      const ta = dlg.querySelector("#manual-copy-ta");
+      ta.focus(); ta.select(); ta.setSelectionRange(0, 999999);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (dlg.style.display !== "none" && e.key === "Escape") close();
+    });
+  }
+  const ta = dlg.querySelector("#manual-copy-ta");
+  ta.value = text;
+  dlg.style.display = "flex";
+  // select on next frame so dialog is visible
+  requestAnimationFrame(() => {
+    ta.focus(); ta.select(); ta.setSelectionRange(0, 999999);
+  });
+}
+
+function copyToClipboard(text, btn) {
+  if (typeof text === "function") {
+    try { text = text(); } catch { text = ""; }
+  }
+  text = text == null ? "" : String(text);
+  if (!text) { toast("Nothing to copy", "error"); return; }
+  const label = btn ? btn.textContent : "";
+  const markOk = () => {
+    if (btn) {
+      const prev = btn.textContent;
+      btn.textContent = "✓ Copied";
+      btn.classList.add("copied");
+      setTimeout(()=> { btn.textContent = prev; btn.classList.remove("copied"); }, 1400);
+    }
+    toast("Copied to clipboard", "success");
+  };
+  const markFail = (msg) => {
+    toast(msg || "Copy failed", "error");
+    if (btn) {
+      btn.textContent = "Copy failed";
+      setTimeout(()=> btn.textContent = label, 1500);
+    }
+    // Show manual dialog so http://pgx LAN users can still copy
+    showManualCopyDialog(text);
+  };
+
+  // Fast path for insecure LAN (http://192.168.x.x or http://pgx:9696):
+  // isSecureContext === false for single-label DNS names, so do the sync
+  // fallback *immediately* while we still have user activation. Don't await.
+  const canUseAsyncClipboard = !!(navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext);
+  if (!canUseAsyncClipboard) {
+    if (tryExecCopy(text)) {
+      markOk();
+      return;
+    }
+    // execCommand failed (common on newer Chrome over http://) — try async
+    // anyway; some browsers still expose clipboard even when isSecureContext
+    // is false, and it may prompt.
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(markOk).catch((e) => markFail(e && e.message ? e.message : "Copy blocked on http:// — use the manual copy dialog (Ctrl+C)"));
+      return;
+    }
+    markFail(`Copy blocked on insecure http:// — use manual copy (Ctrl+C). Tip: https:// or http://localhost is fully trusted for auto-copy.`);
+    return;
+  }
+
+  // Secure context: prefer async API, fall back to execCommand on failure.
+  navigator.clipboard.writeText(text).then(markOk).catch(() => {
+    if (tryExecCopy(text)) markOk();
+    else markFail("Copy failed — permission denied");
+  });
+}
+
+function makePreCopyButton(getText) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "⧉ Copy";
+  btn.title = "Copy to clipboard";
+  btn.addEventListener("click", () => {
+    const text = typeof getText === "function" ? getText() : getText;
+    copyToClipboard(text, btn);
+  });
+  return btn;
+}
+
+function enhanceCopyButtons(root) {
+  if (!root) return;
+  // Wrap each <pre class="pre"> with a .pre-wrap + copy button (if not already)
+  root.querySelectorAll("pre.pre").forEach(pre => {
+    if (pre.parentElement && pre.parentElement.classList.contains("pre-wrap")) return;
+    const wrap = document.createElement("div");
+    wrap.className = "pre-wrap";
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
+    const btn = makePreCopyButton(() => pre.textContent || "");
+    wrap.appendChild(btn);
+    // label more specific for json vs text
+    if (pre.classList.contains("json")) btn.textContent = "⧉ Copy JSON";
+  });
+  // Add inline copy to each meta-row value (client-side only)
+  root.querySelectorAll(".meta-row").forEach(row => {
+    const val = row.querySelector(".meta-val");
+    if (!val || val.querySelector(".meta-copy-btn")) return;
+    // avoid adding to rows that are just "—" or empty, but still add for consistency
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "meta-copy-btn";
+    btn.textContent = "Copy";
+    btn.title = "Copy field to clipboard";
+    btn.addEventListener("click", () => {
+      // Copy the visible text of the value, excluding the button itself
+      // Clone without the button to get clean text
+      const clone = val.cloneNode(true);
+      const existing = clone.querySelector(".meta-copy-btn");
+      if (existing) existing.remove();
+      const text = (clone.innerText || clone.textContent || "").trim();
+      copyToClipboard(text, btn);
+    });
+    val.appendChild(btn);
+  });
+}
+
 // Header health
 async function checkHealth() {
   try {
@@ -911,27 +1112,29 @@ async function openDetail(id, initialTab="overview") {
     renderDetail(detail);
   } catch (e) {
     $("#detail-title").textContent = "Error";
-    $("#detail-panel-overview").innerHTML = `<div class="pre">${esc(String(e))}</div>`;
+    const ov = $("#detail-panel-overview");
+    ov.innerHTML = `<div class="pre">${esc(String(e))}</div>`;
+    enhanceCopyButtons(ov);
   }
 }
 
 function renderDetail(d) {
   const verdictPass = d.verdict_pass===true ? `<span class="badge pass">pass</span> ${esc(d.verdict||"")}` : d.verdict_pass===false ? `<span class="badge fail">fail</span> ${esc(d.verdict||"")}` : esc(d.verdict||"—");
   const voiceSection = d.has_voice_sample ? `
-    <div class="meta-row"><div class="meta-key">Voice sample</div><div class="meta-val">custom voice <code>${esc(d.voice_format||"wav")}</code> · <a href="/api/episodes/${encodeURIComponent(d.episode_id)}/voice" target="_blank">download</a> · <a href="/api/episodes/${encodeURIComponent(d.episode_id)}/voice" download>save</a> · <audio controls preload="none" src="/api/episodes/${encodeURIComponent(d.episode_id)}/voice" style="width:100%;margin-top:6px"></audio></div></div>
-  ` : `<div class="meta-row"><div class="meta-key">Voice sample</div><div class="meta-val" style="color:var(--text-faint)">default (config <code>tts.speaker_ref</code> or random per chunk)</div></div>`;
+    <div class="meta-row"><div class="meta-key">Voice sample</div><div class="meta-val"><span>custom voice <code>${esc(d.voice_format||"wav")}</code> · <a href="/api/episodes/${encodeURIComponent(d.episode_id)}/voice" target="_blank">download</a> · <a href="/api/episodes/${encodeURIComponent(d.episode_id)}/voice" download>save</a></span> · <audio controls preload="none" src="/api/episodes/${encodeURIComponent(d.episode_id)}/voice" style="width:100%;margin-top:6px;flex-basis:100%"></audio></div></div>
+  ` : `<div class="meta-row"><div class="meta-key">Voice sample</div><div class="meta-val"><span style="color:var(--text-faint)">default (config <code>tts.speaker_ref</code> or random per chunk)</span></div></div>`;
   $("#detail-panel-overview").innerHTML = `
     <div class="meta-table">
-      <div class="meta-row"><div class="meta-key">Episode ID</div><div class="meta-val"><code>${esc(d.episode_id)}</code></div></div>
-      <div class="meta-row"><div class="meta-key">Slug</div><div class="meta-val">${esc(d.slug||"—")}</div></div>
-      <div class="meta-row"><div class="meta-key">Prompt hash</div><div class="meta-val"><code>${esc(d.prompt_hash||"")}</code></div></div>
-      <div class="meta-row"><div class="meta-key">Topic</div><div class="meta-val">${esc(d.topic||"")}</div></div>
-      <div class="meta-row"><div class="meta-key">Verdict</div><div class="meta-val">${verdictPass}</div></div>
-      <div class="meta-row"><div class="meta-key">Iterations</div><div class="meta-val">${esc(d.iterations??"—")}</div></div>
-      <div class="meta-row"><div class="meta-key">Words / duration</div><div class="meta-val">${esc(d.word_count||"—")} words · ${fmtDuration(d.audio_seconds||d.duration_sec||0)} · ${esc(d.sources_count??0)} sources</div></div>
-      <div class="meta-row"><div class="meta-key">Generated</div><div class="meta-val">${esc(d.generated_at||"—")}</div></div>
-      <div class="meta-row"><div class="meta-key">Dir</div><div class="meta-val"><code>${esc(d.dir||"")}</code></div></div>
-      <div class="meta-row"><div class="meta-key">Audio</div><div class="meta-val">${d.has_audio ? `has ${esc(d.audio_format)} · <a href="/api/episodes/${encodeURIComponent(d.episode_id)}/audio" target="_blank">download</a>` : "no audio (dry-run or not yet rendered)"}</div></div>
+      <div class="meta-row"><div class="meta-key">Episode ID</div><div class="meta-val"><span><code>${esc(d.episode_id)}</code></span></div></div>
+      <div class="meta-row"><div class="meta-key">Slug</div><div class="meta-val"><span>${esc(d.slug||"—")}</span></div></div>
+      <div class="meta-row"><div class="meta-key">Prompt hash</div><div class="meta-val"><span><code>${esc(d.prompt_hash||"")}</code></span></div></div>
+      <div class="meta-row"><div class="meta-key">Topic</div><div class="meta-val"><span>${esc(d.topic||"")}</span></div></div>
+      <div class="meta-row"><div class="meta-key">Verdict</div><div class="meta-val"><span>${verdictPass}</span></div></div>
+      <div class="meta-row"><div class="meta-key">Iterations</div><div class="meta-val"><span>${esc(d.iterations??"—")}</span></div></div>
+      <div class="meta-row"><div class="meta-key">Words / duration</div><div class="meta-val"><span>${esc(d.word_count||"—")} words · ${fmtDuration(d.audio_seconds||d.duration_sec||0)} · ${esc(d.sources_count??0)} sources</span></div></div>
+      <div class="meta-row"><div class="meta-key">Generated</div><div class="meta-val"><span>${esc(d.generated_at||"—")}</span></div></div>
+      <div class="meta-row"><div class="meta-key">Dir</div><div class="meta-val"><span><code>${esc(d.dir||"")}</code></span></div></div>
+      <div class="meta-row"><div class="meta-key">Audio</div><div class="meta-val"><span>${d.has_audio ? `has ${esc(d.audio_format)} · <a href="/api/episodes/${encodeURIComponent(d.episode_id)}/audio" target="_blank">download</a>` : "no audio (dry-run or not yet rendered)"}</span></div></div>
       ${voiceSection}
     </div>
     ${d.has_audio ? `<div style="margin-top:14px" class="ep-audio"><audio controls preload="none" src="/api/episodes/${encodeURIComponent(d.episode_id)}/audio" style="width:100%"></audio></div>` : ""}
@@ -947,6 +1150,7 @@ function renderDetail(d) {
   } else {
     scriptEl.innerHTML = `<div class="pre">No script yet.</div>`;
   }
+  enhanceCopyButtons(scriptEl);
 
   const researchEl = $("#detail-panel-research");
   if (d.research) {
@@ -956,6 +1160,7 @@ function renderDetail(d) {
   } else {
     researchEl.innerHTML = `<div class="pre">No research yet.</div>`;
   }
+  enhanceCopyButtons(researchEl);
 
   const critEl = $("#detail-panel-critique");
   if (d.critique) {
@@ -963,6 +1168,10 @@ function renderDetail(d) {
   } else {
     critEl.innerHTML = `<div class="pre">No critique yet.</div>`;
   }
+  enhanceCopyButtons(critEl);
+
+  // overview is rendered above — enhance it too
+  enhanceCopyButtons($("#detail-panel-overview"));
 
   loadIterations(d.episode_id);
 }
@@ -980,11 +1189,13 @@ async function loadIterations(id) {
       const pass = it.critique?.pass ?? it.pass;
       return `<div class="iter-card">
         <h4>Iteration ${esc(n)} ${score!== "" ? `· score ${esc(score)}` : ""} ${pass!==undefined ? (pass? `<span class="badge pass">pass</span>` : `<span class="badge fail">fail</span>`) : ""}</h4>
-        <pre class="pre json" style="max-height:220px">${esc(JSON.stringify(it, null, 2))}</pre>
+        <pre class="pre json">${esc(JSON.stringify(it, null, 2))}</pre>
       </div>`;
     }).join("");
+    enhanceCopyButtons(el);
   } catch (e) {
     el.innerHTML = `<div class="pre">Failed: ${esc(String(e))}</div>`;
+    enhanceCopyButtons(el);
   }
 }
 
