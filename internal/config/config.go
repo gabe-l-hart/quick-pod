@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gabe-l-hart/podcasts/internal/home"
 	"gopkg.in/yaml.v3"
 )
 
@@ -142,7 +143,7 @@ func Default() *Config {
 		TTS:      TTSConfig{MaxChars: 500},
 		Sources:  SourcesConfig{Arxiv: true},
 		Pipeline: PipelineConfig{MaxIterations: 4, TargetMinutes: 17, WordsPerMinute: 150, PassThreshold: 0.8, MaxResearchSteps: 8, TimeBudget: "10m"},
-		Paths:    PathsConfig{OutputDir: "out"},
+		Paths:    PathsConfig{OutputDir: home.OutputDir(), CacheDir: home.CacheDir()},
 	}
 }
 
@@ -221,7 +222,18 @@ func (c *Config) normalize() {
 		c.TTS.MaxChars = 500
 	}
 	if c.Paths.OutputDir == "" {
-		c.Paths.OutputDir = "out"
+		c.Paths.OutputDir = home.OutputDir()
+	}
+	if c.Paths.CacheDir == "" {
+		// Cache is optional; default to home cache if not set, but keep empty
+		// as valid to indicate no cache. We set default here for new installs;
+		// existing configs with explicit "" will get the home cache dir.
+		// To preserve backwards compat for empty cache, leave empty if user
+		// explicitly wants no cache – but Default() already provides a value.
+		// So we only fill if truly empty and no legacy expectation:
+		// keep empty as valid (no cache) to avoid breaking Validate expectations.
+		// Uncomment next line to default to home cache:
+		// c.Paths.CacheDir = home.CacheDir()
 	}
 	if c.Search.MaxResults == 0 {
 		c.Search.MaxResults = 8

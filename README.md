@@ -129,20 +129,45 @@ Serena, Uncle_Fu, Dylan, Eric, Ryan, Aiden, Ono_Anna, Sohee) selected by a
 voices. Cloud providers (e.g. OpenAI `tts-1`) use their own named voice
 catalogs.
 
-Output (per episode, `<out-dir>/<slug>/`): `script.md`, `research.md`,
-`critique.json`, `meta.json` (config snapshot, sources, failures),
+Output (per episode, `<out-dir>/<episode-id>/`): `script.md`, `script.json`, `research.md`, `research.json`,
+`critique.json`, `meta.json` (config snapshot, sources, failures, prompt hash),
 `iterations/iteration-N.{md,json}`, and `audio.wav` if rendered
-(after a PASS verdict, or with `--force-render`).
+(after a PASS verdict, or with `--force-render`). The episode directory is named
+`<slug-prefix>-<hash8>` where the hash is SHA-256 of the normalized prompt
+(e.g. `retrieval-augmented-ge-1a2b3c4d`), so re-submitting the same prompt collides
+on hash. Use `--force` to overwrite or `--update <phase>` (`research`, `script`, or
+`render`) to refresh a single phase.
 
 ## Configuration
 
-One file (`podcasts.yaml`, or `--config`). All prompts are centralized in
-`internal/prompts/prompts.go` and can be overridden via the `prompts:` section
-(priority: inline `overrides` > `files` > baked-in default). See
-`examples/podcasts.yaml` for a fully-commented template and
+One file (`podcasts.yaml`, or `--config`). By default it lives in
+`$QUICK_POD_HOME/podcasts.yaml`, where `$QUICK_POD_HOME` defaults to the
+platform app data directory (`~/Library/Application Support/quick-pod` on macOS,
+`~/.config/quick-pod` on Linux, `%AppData%\quick-pod` on Windows) and can be
+overridden with the `QUICK_POD_HOME` env var. Legacy search also checks
+`./podcasts.yaml` and `~/.config/podcasts/podcasts.yaml`. All prompts are
+centralized in `internal/prompts/prompts.go` and can be overridden via the
+`prompts:` section (priority: inline `overrides` > `files` > baked-in default).
+See `examples/podcasts.yaml` for a fully-commented template and
 `examples/prompts_example_note.md` for prompt details.
 
 Config is validated at startup (missing keys, bad ranges, unreadable files).
+
+### Home directory
+
+`QUICK_POD_HOME` is the single root for persistent state:
+
+```
+$QUICK_POD_HOME/
+  podcasts.yaml   # config (default location)
+  out/            # episodes: <slug-prefix>-<hash8>/
+  cache/          # optional cache
+```
+
+Override with `QUICK_POD_HOME=/tmp/my-home ./quick-pod --topic "..."`.
+`--out` and `paths.output_dir` still work; they default to `$QUICK_POD_HOME/out`
+when unset. Relative paths in config/flags are resolved from `cwd`; absolute
+or `$QUICK_POD_HOME`-based paths are preferred for shared installs.
 
 ## Local llama.cpp
 
@@ -164,8 +189,10 @@ Chatterbox. Do not run TTS on Termux/Android — use a LAN machine.
 ```
 cmd/podcast/main.go          entry point
 internal/
+  home/                      QUICK_POD_HOME resolution (platform dirs, env override)
   cli/                       orchestration (flags → pipeline → render → artifacts)
   config/                    one config file, env expansion, validation
+  episode/                   hash-based episode ID & conflict detection
   prompts/                   centralized, configurable prompts (baked-in defaults)
   llm/                       OpenAI-compatible chat client (retries, tool calling, constrained decoding)
   documents/                 pdf/html/arXiv/text converters (pure-Go, no cgo)
