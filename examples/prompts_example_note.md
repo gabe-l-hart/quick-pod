@@ -6,7 +6,7 @@ Override any of them in `podcasts.yaml`:
 ```yaml
 prompts:
   overrides:
-    script.system: "You are a podcast writer. Your voice is witty and concise..."
+    script.segment.system: "You are a podcast writer. Your voice is witty and concise..."
   files:
     critic.system: "path/to/custom-critic.txt"
 ```
@@ -18,9 +18,12 @@ Known prompt names:
 
 - research.system, research.user
 - summarize.system, summarize.user
-- script.system, script.user
+- script.plan.system, script.plan.user
+- script.plan_check.system, script.plan_check.user
+- script.segment.system, script.segment.user
 - critic.system, critic.user
-- decision.instructions, decision.criteria.true, decision.criteria.false
+- decision.topic_fit, decision.accuracy, decision.coverage, decision.length, decision.engagement
+- decision.plan_duplication
 
 Template variables are Go `text/template` data maps; see `internal/prompts/prompts.go`
 for the exact keys each prompt expects.

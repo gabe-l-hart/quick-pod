@@ -34,13 +34,13 @@ type Iteration struct {
 
 // Runner drives the loop.
 type Runner struct {
-	Cfg       *config.Config
-	Prompts   *prompts.Registry
-	Docs      []documents.Document
-	Primary   LLM            // research/summarize/write (primary LLM)
-	Critic    LLM            // independent critic LLM
-	Decision  decision.Model // nil for the llm decision path
-	Research  *research.Agent
+	Cfg        *config.Config
+	Prompts    *prompts.Registry
+	Docs       []documents.Document
+	Primary    LLM            // research/summarize/write (primary LLM)
+	Critic     LLM            // independent critic LLM
+	Decision   decision.Model // nil for the llm decision path
+	Research   *research.Agent
 	TimeBudget time.Duration
 	// Logf receives progress messages (may be nil).
 	Logf func(format string, args ...any)
@@ -84,17 +84,19 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 
 	// 3. Loop
 	pc := pipelineConfig{
-		TargetMinutes: cfg.Pipeline.TargetMinutes,
+		TargetMinutes:  cfg.Pipeline.TargetMinutes,
 		WordsPerMinute: cfg.Pipeline.WordsPerMinute,
-		WordBudget:    cfg.WordBudget(),
+		WordBudget:     cfg.WordBudget(),
 	}
 	var issues []string
 	var iterations []Iteration
 	var lastScript *Script
 	var lastCritique *Critique
 	var lastDecision *decision.Result
+	minWords := minWordsFor(cfg)
 
 	for iter := 1; iter <= cfg.Pipeline.MaxIterations; iter++ {
+		issues = nil
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -104,7 +106,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		}
 
 		r.log("iteration %d/%d: writing script", iter, cfg.Pipeline.MaxIterations)
-		script, err := WriteScript(ctx, r.Primary, r.Prompts, r.Research.Topic, summary, r.Docs, issues, pc)
+		script, err := WriteScript(ctx, r.Primary, r.planChecker(), r.Prompts, r.Research.Topic, summary, r.Docs, issues, pc)
 		if err != nil {
 			return nil, fmt.Errorf("iteration %d: %w", iter, err)
 		}
@@ -117,16 +119,34 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		}
 		r.log("iteration %d: critique done (score=%.2f pass=%v)", iter, critique.Score, critique.Pass)
 
-		decision, err := r.decide(ctx, script, critique)
+		verdict, err := r.decide(ctx, script, critique)
 		if err != nil {
 			return nil, fmt.Errorf("iteration %d: %w", iter, err)
 		}
 
-		it := Iteration{N: iter, Script: script, Critique: critique, Decision: decision}
-		iterations = append(iterations, it)
-		lastScript, lastCritique, lastDecision = script, critique, decision
+		// Hard length gate: a PASS verdict is not enough if the script is
+		// under the minimum length — that is a deterministic FAIL regardless
+		// of the decision path, and the deficit is fed back to the writer.
+		if minWords > 0 {
+			if words := script.TotalWords(); words < minWords {
+				reason := fmt.Sprintf("script is %d words (< minimum %d)", words, minWords)
+				verdict = &decision.Result{
+					Pass:   false,
+					Source: verdict.Source,
+					Score:  verdict.Score,
+					Reason: verdict.Reason + "; " + reason,
+					Scores: verdict.Scores,
+				}
+				failure := fmt.Sprintf("SCRIPT TOO SHORT: %s. The script must be at least ~%d words (%d minutes at %d wpm). Expand every section with concrete detail — anecdotes, examples, technical specifics — do not write a shorter script.", reason, minWords, cfg.Pipeline.TargetMinutes, cfg.Pipeline.WordsPerMinute)
+				issues = append([]string{failure}, critique.Issues...)
+			}
+		}
 
-		if decision.Pass {
+		it := Iteration{N: iter, Script: script, Critique: critique, Decision: verdict}
+		iterations = append(iterations, it)
+		lastScript, lastCritique, lastDecision = script, critique, verdict
+
+		if verdict.Pass {
 			r.log("iteration %d: verdict = PASS", iter)
 			return &Result{
 				Script:     lastScript,
@@ -137,8 +157,10 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 				Iterations: iterations,
 			}, nil
 		}
-		r.log("iteration %d: verdict = FAIL (threshold=%.2f) — issues: %v", iter, cfg.Pipeline.PassThreshold, critique.Issues)
-		issues = critique.Issues
+		if len(issues) == 0 {
+			issues = critique.Issues
+		}
+		r.log("iteration %d: verdict = FAIL (threshold=%.2f) — issues: %v", iter, cfg.Pipeline.PassThreshold, issues)
 	}
 
 	r.log("no pass after %d iterations (cap reached)", cfg.Pipeline.MaxIterations)
@@ -150,6 +172,37 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		Summary:    summary,
 		Iterations: iterations,
 	}, nil
+}
+
+// minWordsFor resolves the minimum script word count for PASS. A value <= 0
+// in config derives it from the target word budget; a negative value disables
+// the gate entirely (returns 0).
+func minWordsFor(cfg *config.Config) int {
+	w := cfg.Pipeline.MinWords
+	if w < 0 {
+		return 0
+	}
+	if w == 0 {
+		return cfg.WordBudget()
+	}
+	return w
+}
+
+// planChecker builds the plan-duplication checker: the systemone decision
+// model when that path is configured, otherwise the critic LLM. It may
+// return nil (check skipped) when neither is available.
+func (r *Runner) planChecker() PlanChecker {
+	if r.Decision != nil && r.Cfg.Critic.Decision == "systemone" {
+		if model, ok := r.Decision.(interface {
+			CheckPlan(ctx context.Context, in decision.PlanInput) (bool, error)
+		}); ok {
+			return &systemonePlanChecker{model: model}
+		}
+	}
+	if r.Critic == nil {
+		return nil
+	}
+	return &llmPlanChecker{llm: r.Critic, registry: r.Prompts}
 }
 
 // Summarize condenses the research brief for the writer.
@@ -184,9 +237,10 @@ func (r *Runner) decide(ctx context.Context, script *Script, critique *Critique)
 	}
 	// systemone path
 	in := decision.Input{
-		Topic:          r.Research.Topic,
-		ScriptSummary:  scriptSummary(script),
+		Topic:           r.Research.Topic,
+		ScriptSummary:   scriptSummary(script),
 		CritiqueSummary: critiqueSummary(critique),
+		WordCount:       script.TotalWords(),
 	}
 	res, err := r.Decision.Decide(ctx, in)
 	if err != nil {

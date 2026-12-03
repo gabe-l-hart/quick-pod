@@ -12,14 +12,21 @@ import (
 )
 
 // Client is a deterministic mock of the primary LLM. Behavior depends on the
-// system prompt: the research agent gets a tool call then a brief, the
-// writer gets a valid JSON script, the critic gets a JSON critique.
+// system prompt: the research agent gets a brief, the planner gets a markdown
+// outline, the segment writer gets plain markdown text, the critic gets a JSON
+// critique.
 type Client struct {
 	// CriticFailures is how many critic calls should fail first.
 	CriticFailures int
 	criticCalls    int
 	// ResearchStep tracks the research agent's tool-call sequence.
 	ResearchStep *int
+	// PlanCheckDuplicated makes the plan-duplication judge report duplication.
+	PlanCheckDuplicated bool
+	// PlanCheckCalls counts the calls to the plan-duplication check.
+	PlanCheckCalls int
+	// PlanCalls counts the calls to the episode planner.
+	PlanCalls int
 }
 
 // New constructs a mock that fails the first CriticFailures critic calls (pass=false).
@@ -60,20 +67,39 @@ func (c *Client) Chat(ctx context.Context, msgs []llm.Message, opts llm.ChatOpti
 		return &llm.Response{Content: "Mock summary"}, nil
 	}
 
-	// Writer: return a valid JSON script
-	if strings.Contains(system, "podcast writer") {
-		script := map[string]any{
+	// Plan-duplication judge: report clean by default; when PlanCheckDuplicated
+	// is set, report a duplicate so the re-plan path is exercised.
+	if strings.Contains(system, "duplication") {
+		c.PlanCheckCalls++
+		wire := map[string]any{"duplicated": false, "issues": []string{}}
+		if c.PlanCheckDuplicated {
+			wire["duplicated"] = true
+			wire["issues"] = []string{"Body 1 and Body 2 cover the same ground"}
+		}
+		b, _ := json.Marshal(wire)
+		return &llm.Response{Content: string(b)}, nil
+	}
+
+	// Planner: return a deterministic JSON plan
+	if strings.Contains(system, "plan the structure") {
+		c.PlanCalls++
+		b, _ := json.Marshal(map[string]any{
 			"title":   "Mock Episode",
 			"summary": "A mock episode used to exercise the pipeline.",
 			"segments": []map[string]any{
-				{"kind": "intro", "title": "Intro", "text": "Welcome to this mock episode, where today we explore the topic.", "approx_sec": 12},
-				{"kind": "body", "title": "Body", "text": "The first finding shows that the subject is rich and worth a long listen. We should dig in, look at the second finding, and make sure the listener leaves with something concrete to think about.", "approx_sec": 90},
-				{"kind": "synthesis", "title": "Synthesis", "text": "Pulling it together, the topic rewards curiosity and careful listening.", "approx_sec": 30},
-				{"kind": "outro", "title": "Outro", "text": "Thanks for listening. See you next time.", "approx_sec": 10},
+				{"kind": "intro", "title": "Intro", "words": 80},
+				{"kind": "body", "title": "Body 1", "words": 160},
+				{"kind": "body", "title": "Body 2", "words": 160},
+				{"kind": "synthesis", "title": "Synthesis", "words": 80},
+				{"kind": "outro", "title": "Outro", "words": 80},
 			},
-		}
-		b, _ := json.Marshal(script)
+		})
 		return &llm.Response{Content: string(b)}, nil
+	}
+
+	// Segment writer: return one segment as plain markdown text
+	if strings.Contains(system, "Write ONE segment") {
+		return &llm.Response{Content: "Welcome to this mock episode, where today we explore the topic thoroughly and look at why it matters for the listener."}, nil
 	}
 
 	// Critic: return a JSON critique; first CriticFailures calls fail

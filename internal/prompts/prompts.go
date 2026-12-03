@@ -19,17 +19,24 @@ import (
 // Names of the prompts the pipeline uses. Keep this list stable — config files
 // and docs refer to these names.
 const (
-	ResearchSystem        = "research.system"
-	ResearchUser          = "research.user"
-	SummarizeSystem       = "summarize.system"
-	SummarizeUser         = "summarize.user"
-	ScriptSystem          = "script.system"
-	ScriptUser            = "script.user"
-	CriticSystem          = "critic.system"
-	CriticUser            = "critic.user"
-	DecisionInstructions  = "decision.instructions"
-	DecisionCriteriaTrue  = "decision.criteria.true"
-	DecisionCriteriaFalse = "decision.criteria.false"
+	ResearchSystem          = "research.system"
+	ResearchUser            = "research.user"
+	SummarizeSystem         = "summarize.system"
+	SummarizeUser           = "summarize.user"
+	ScriptPlanSystem        = "script.plan.system"
+	ScriptPlanUser          = "script.plan.user"
+	ScriptPlanCheckSystem   = "script.plan_check.system"
+	ScriptPlanCheckUser     = "script.plan_check.user"
+	ScriptSegmentSystem     = "script.segment.system"
+	ScriptSegmentUser       = "script.segment.user"
+	CriticSystem            = "critic.system"
+	CriticUser              = "critic.user"
+	DecisionTopicFit        = "decision.topic_fit"
+	DecisionAccuracy        = "decision.accuracy"
+	DecisionCoverage        = "decision.coverage"
+	DecisionLength          = "decision.length"
+	DecisionEngagement      = "decision.engagement"
+	DecisionPlanDuplication = "decision.plan_duplication"
 )
 
 var defaults = map[string]string{
@@ -81,37 +88,96 @@ No fluff, no headers. Keep inline citations ([n]).`,
 
 Summarize it for a podcast scriptwriter. Keep inline citations ([n]).`,
 
-	ScriptSystem: `You are a podcast writer.
+	ScriptPlanSystem: `You are a podcast producer. You plan the structure of a
+spoken-word episode before it is written.
 
-Write an engaging, accurate spoken script for a 15-20 minute episode about the
-given topic.
+Rules for the plan:
+- title: an engaging episode title (a few words, no quotes)
+- summary: one sentence describing the episode
+- one segment per planned section, each with:
+    kind: intro | body | synthesis | outro
+    title: a short segment title
+    words: the target spoken word count for the segment
+- The body segments carry the bulk of the word budget (~70%).
+- Each segment must target AT MOST 450 spoken words — the writer cannot
+  reliably exceed that in one call. Use at least 4-5 body segments to reach
+  the total.
+- The word targets must sum to roughly 10-15% ABOVE the episode target (e.g.
+  ~2900 words for a 2550-word target) — the writer typically delivers ~85%
+  of each segment target.`,
+
+	ScriptPlanUser: `Topic: {{.Topic}}
+
+Brief (the only source of facts — read it carefully):
+{{.Summary}}
+
+Target: about {{.TargetMinutes}} minutes, roughly {{.WordBudget}} words at {{.WordsPerMinute}} wpm.
+{{if .Issues}}
+Issues from a previous plan attempt (fix these):
+{{.Issues}}
+
+{{end}}Produce the plan now.`,
+
+	ScriptPlanCheckSystem: `You are a critical editor for a podcast episode plan.
+
+You are given the planned structure of a spoken-word podcast episode: its segments
+(kind, title, target word count). Judge the plan BEFORE it is written.
+
+Rules:
+- Look for duplication between segments: two segments whose planned scope covers
+  the same ground.
+- The body segments must develop distinct points; the intro, synthesis and outro
+  must not repeat each other or the bodies.
+- A plan is clean when every segment has a distinct job.
+
+Your output MUST be a JSON object matching the required schema, with:
+  duplicated (boolean), issues (array of concrete strings — each names the segments
+  that overlap and what they overlap on).
+Set duplicated to false and issues to [] when no duplication is found.`,
+
+	ScriptPlanCheckUser: `Topic: {{.Topic}}
+
+Planned segments:
+{{.Segments}}
+
+Look for duplication between these segments. Reply with the JSON object only.`,
+
+	ScriptSegmentSystem: `You are a podcast writer.
+
+Write ONE segment of a 15-20 minute spoken-word podcast episode about the given
+topic. You are NOT writing the whole episode.
 
 Rules:
 - Ground every fact in the research brief and the provided documents. Never
   invent facts, quotes, statistics or names.
-- Sound natural spoken: short sentences, warm but concise. No markdown, no stage
-  directions, no emoji, no bullet points.
-- Cover the topic thoroughly but stay within the time budget.
-- Structure the episode as audio segments of kind intro, body, synthesis and outro.
-- Your output MUST be a JSON object matching the required schema, with:
-    title: a short episode title
-    summary: one-sentence episode description
-    segments: an ordered array of {kind, title, text, approx_sec}`,
+- Sound natural spoken: short sentences. No markdown headers, no stage directions,
+  no emoji, no bullet points.
+- Write approximately the word count given in the prompt. Do not pad, do not
+  shortcut, do not stop early - carry the segment with concrete detail.
+- Stay in the segment's register (intro welcomes, body expands, synthesis pulls
+  together, outro closes). Do not narrate the structure to the audience.
 
-	ScriptUser: `Topic: {{.Topic}}
+Your output is plain spoken text, as paragraphs. Do not add any heading, title
+line, markdown, or commentary.`,
 
-Duration target: about {{.TargetMinutes}} minutes (~{{.WordBudget}} words, ~{{.WPM}} words per minute).
+	ScriptSegmentUser: `Topic: {{.Topic}}
 
 Research brief (the only source of facts — read it carefully):
-{{.Brief}}
+{{.Summary}}
 
-Provided documents (only if they matter to the topic):
+{{if .DocsSummary}}Provided documents (only if they matter to the topic):
 {{.DocsSummary}}
 
-{{if .Issues}}The previous draft was rejected by the critic. Fix these issues specifically:
+{{end}}Segment to write: {{.Kind}}{{if gt .Total 1}} — segment {{.Index}} of {{.Total}}{{end}}
+Target: ~{{.TargetWords}} words of spoken text.
+{{if .Prior}}Previous sections already covered — use them for continuity: do not repeat
+their content, never contradict them, and flow from where the last section left off.
+{{.Prior}}
+
+{{end}}{{if .Issues}}Issues from a previous attempt (fix these):
 {{.Issues}}
-{{end}}
-Write the script now.`,
+
+{{end}}Write the {{.Kind}} segment now. Do not wrap your output in code fences — write the spoken text as plain paragraphs.`,
 
 	CriticSystem: `You are a critical editor for a podcast.
 
@@ -142,21 +208,17 @@ Draft script:
 
 Score the script per the system prompt.`,
 
-	DecisionInstructions: `You are judging whether a draft podcast script is ready to be recorded as-is.
+	DecisionTopicFit: `Does the draft podcast script clearly address the user's topic? Fully meets means the script clearly and thoroughly addresses the topic, and every part ties back to it; fails means the script misses or drifts from the topic.`,
 
-Evaluate the draft against EVERY one of these criteria (each from 0.0 to 1.0):
-- topic_fit (weight 0.25): how well the script addresses the user's topic
-- accuracy (weight 0.30): grounded in the brief and the provided documents; penalize invented or unsupported facts
-- coverage (weight 0.20): does it cover the key findings, not just one aspect
-- length (weight 0.15): 15-20 minutes at the given words-per-minute; penalize badly over or under
-- engagement (weight 0.10): would a listener follow and stay with it
+	DecisionAccuracy: `Is the draft podcast script accurate and grounded? Fully meets means every fact is supported by the research brief and the provided documents — no invented or unsupported claims; fails means invented or mostly unsupported facts.`,
 
-The overall score is the weighted average of the five (fit 0.25, accuracy 0.3, coverage 0.2, length 0.15, engagement 0.1).
-Answer true only when the overall score is >= {{.PassThreshold}} AND accuracy is high.`,
+	DecisionCoverage: `Does the draft podcast script cover the key findings of the research brief? Fully meets means the key findings are covered, not just one aspect; fails means most key findings are missing.`,
 
-	DecisionCriteriaTrue: `The draft passes all five criteria — topic_fit, accuracy, coverage, length and engagement — with an overall weighted score >= {{.PassThreshold}} and accuracy high; it is ready to be recorded as-is.`,
+	DecisionLength: `Is the draft podcast script in the 15-20 minute range at the given words-per-minute? Fully meets means it lands in the target range; fails means it is badly over or under.`,
 
-	DecisionCriteriaFalse: `The draft fails one or more criteria — weak topic fit, invented or unsupported facts, weak coverage of the key findings, off-target length, or low engagement — or its overall weighted score is below {{.PassThreshold}}; it is not ready to be recorded.`,
+	DecisionEngagement: `Would a listener follow and stay with the draft podcast script? Fully meets means a listener would follow and stay engaged throughout; fails means a listener would disengage or lose the thread.`,
+
+	DecisionPlanDuplication: `Is the planned episode free of duplication between segments? Fully meets means every segment has a distinct job — no two segments cover the same ground; fails means one or more segments cover the same ground as another segment.`,
 }
 
 // Registry renders the centralized prompts.
@@ -215,7 +277,7 @@ func New(overrides map[string]string, files map[string]string) (*Registry, error
 // Names is the list of known prompt names (stable order).
 func (r *Registry) Names() []string {
 	names := make([]string, 0, len(r.tmpl))
-	for _, n := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptSystem, ScriptUser, CriticSystem, CriticUser, DecisionInstructions, DecisionCriteriaTrue, DecisionCriteriaFalse} {
+	for _, n := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptPlanSystem, ScriptPlanUser, ScriptPlanCheckSystem, ScriptPlanCheckUser, ScriptSegmentSystem, ScriptSegmentUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement, DecisionPlanDuplication} {
 		names = append(names, n)
 	}
 	return names

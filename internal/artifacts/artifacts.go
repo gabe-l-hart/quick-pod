@@ -17,17 +17,18 @@ import (
 
 // Options carries everything Write needs.
 type Options struct {
-	Topic         string
-	Slug          string
-	Result        *pipeline.Result
-	Config        *config.Config
-	DocsCount     int
-	AudioPath     string
-	AudioFormat   string
-	AudioChunks   int
-	AudioSeconds  float64
-	RenderedAudio bool
-	GeneratedAt   time.Time
+	Topic           string
+	Slug            string
+	Result          *pipeline.Result
+	Config          *config.Config
+	DocsCount       int
+	AudioPath       string
+	AudioFormat     string
+	AudioChunks     int
+	AudioSeconds    float64
+	AudioSpeakerRef string
+	RenderedAudio   bool
+	GeneratedAt     time.Time
 }
 
 // Write writes the episode artifacts into dir and returns the paths written.
@@ -76,6 +77,18 @@ func Write(dir string, opts Options) ([]string, error) {
 		iterDir := filepath.Join(dir, "iterations")
 		if err := os.MkdirAll(iterDir, 0o755); err != nil {
 			return nil, err
+		}
+		keep := map[string]bool{}
+		for _, it := range opts.Result.Iterations {
+			keep[fmt.Sprintf("iteration-%d.md", it.N)] = true
+			keep[fmt.Sprintf("iteration-%d.json", it.N)] = true
+		}
+		// remove stale iteration files from earlier failed/partial runs
+		entries, _ := os.ReadDir(iterDir)
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "iteration-") && !keep[e.Name()] {
+				_ = os.Remove(filepath.Join(iterDir, e.Name()))
+			}
 		}
 		for _, it := range opts.Result.Iterations {
 			path := filepath.Join(iterDir, fmt.Sprintf("iteration-%d.md", it.N))
@@ -152,13 +165,17 @@ func audioMeta(opts Options) map[string]any {
 	if !opts.RenderedAudio {
 		return map[string]any{"rendered": false}
 	}
-	return map[string]any{
+	m := map[string]any{
 		"rendered":  true,
 		"path":      opts.AudioPath,
 		"format":    opts.AudioFormat,
 		"chunks":    opts.AudioChunks,
 		"seconds":   opts.AudioSeconds,
 	}
+	if opts.AudioSpeakerRef != "" {
+		m["speaker_ref"] = opts.AudioSpeakerRef
+	}
+	return m
 }
 
 func writeJSON(path string, v any) error {

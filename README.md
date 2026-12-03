@@ -64,20 +64,70 @@ export LLM_API_KEY=...
    `arxiv_search` (keyless), `fetch_url` (trusted URLs only), `read_document`.
    Produces a cited Markdown brief.
 4. **Summarize** — the brief is condensed for the writer.
-5. **Write** — a structured JSON script (title, segments, word budget for the
-   configured minutes/wpm).
+5. **Plan & Write** — the writer first produces a markdown outline (title,
+   per-segment word targets ≤450 words, ≥3 body segments). The judge (the
+   independent critic LLM — or the systemone decision model when
+   `decision: "systemone"` is configured — then reviews the plan for
+   duplication between segments — segment scope, overlap, redundant bodies —
+   and if duplication is found the plan is re-planned once with the judge's
+   issues as feedback (advisory: a check failure or an unparseable verdict
+   never blocks the pipeline). Note the systemone path reports the
+   duplication verdict without concrete per-segment issues, so the re-plan
+   feedback in that case is a generic reminder to give each segment a
+   distinct job. Each segment is then written as raw markdown against its planned
+   target, with the earlier sections in context (the immediately previous
+   section in full, earlier sections as short excerpts) so the writer can flow
+   from where the last section left off. Each segment lands near its target or
+   is re-written once with deficit feedback. No JSON schema is enforced at any
+   step beyond the plan and the critic — the granite 8B degrades under
+   constrained decoding, so the writer stays out of that path entirely.
 6. **Critique** — the independent critic scores fit/accuracy/coverage/length/
    engagement via **constrained decoding** (OpenAI `response_format` or llama.cpp
    top-level `json_schema`; optional raw GBNF grammar).
 7. **Decision** — `decision: "llm"` (default): the pass/fail verdict comes from
    the constrained critique. Or `decision: "systemone"`: the critic produces the
    full evaluation, then the verdict comes from a TypeSafe Jev / llama.cpp
-   `/v1/systemone` call (`noul` probability ≥ threshold).
+   `/v1/systemone` call — each criterion is judged independently as a 0-1
+   score, the deterministic weighted average is computed in Go, and an optional
+   programmatic check runs on top.
 8. **Loop** — steps 4–7 repeat until the verdict is PASS or the iteration cap
-   is hit; issues are fed back into the next write.
-9. **Render** — script segments are chunked (≤4096 chars) and synthesized via
-   `/v1/audio/speech` (cloud or local llama.cpp); the chunks are concatenated
-   into one WAV.
+   is hit; issues are fed back into the next write. A PASS is not enough on its
+   own: the loop also enforces a deterministic minimum length
+   (`pipeline.min_words`, default = the target word budget), so a short script
+   is rejected and the deficit is fed back to the writer — both decision paths.
+9. **Render** — script segments are chunked (≤500 chars by default — the local
+   Qwen3-TTS model served by llama.cpp silently caps rendered audio at ~40s
+   regardless of input size) and synthesized via `/v1/audio/speech`
+   (cloud or local llama.cpp). Each chunk is checked against the expected
+   speech duration; a truncated chunk is split and re-rendered at half size,
+   recursively. The chunks are concatenated into one WAV.
+
+### Voices
+
+The configured model (`ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF:Q4_K_M`) is the
+**voice-cloning** variant of Qwen3-TTS. It has **no predefined voices** — the
+`voice` field is accepted by the endpoint but ignored, and without a reference
+clip every chunk is rendered with a differently-seeded random speaker (the
+awkward per-chunk voice swap). The fix is to pin one voice across the episode:
+
+```yaml
+tts:
+  speaker_ref: "assets/tts-reference.wav"          # short clip (<=30s)
+  speaker_ref_text: "The words spoken in the reference clip."  # optional, ICL mode
+```
+
+The client base64-encodes the clip into `speaker_ref_b64` (plus
+`speaker_ref_text` if set) on every request, so every chunk clones the same
+voice. The repo ships a 3.6s reference clip in `assets/tts-reference.wav`
+(generated once from the model — replace it with a clip of your own voice).
+
+For a different voice model rather than a different clip in this variant: the
+`Qwen3-TTS-12Hz-1.7B-CustomVoice` model ships 9 predefined voices (Vivian,
+Serena, Uncle_Fu, Dylan, Eric, Ryan, Aiden, Ono_Anna, Sohee) selected by a
+`voice` name; `VoiceDesign` designs a voice from a natural-language description;
+`Base` (current) clones from a reference clip only. Kokoro-82M has 54 predefined
+voices. Cloud providers (e.g. OpenAI `tts-1`) use their own named voice
+catalogs.
 
 Output (per episode, `<out-dir>/<slug>/`): `script.md`, `research.md`,
 `critique.json`, `meta.json` (config snapshot, sources, failures),

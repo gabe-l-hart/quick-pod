@@ -156,3 +156,17 @@ func MergeToFile(path string, parts [][]byte) error {
 	}
 	return os.WriteFile(path, merged, 0o644)
 }
+
+// Duration parses a WAV and returns its length in seconds.
+func Duration(raw []byte) (float64, error) {
+	info, err := ParseWAV(raw)
+	if err != nil {
+		return 0, err
+	}
+	bytesPerFrame := int(info.channels) * (int(info.bitsPerSample) / 8)
+	if bytesPerFrame <= 0 || info.sampleRate <= 0 {
+		return 0, fmt.Errorf("audio: unsupported WAV format")
+	}
+	frames := float64(len(info.data)) / float64(bytesPerFrame)
+	return frames / float64(info.sampleRate), nil
+}

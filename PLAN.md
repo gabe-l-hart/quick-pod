@@ -117,7 +117,9 @@ tts:                                   # TTS — cloud or local llama.cpp (§6.6
   base_url: "http://127.0.0.1:8083/v1"   # local: llama-server; cloud: e.g. https://api.openai.com/v1
   api_key: "${TTS_API_KEY}"               # optional locally
   model: "pocket-tts"                     # server-reported model name
-  voice: "default"                        # model-dependent (built-in voice id / reference WAV)
+  voice: "default"                        # model-dependent (built-in voice id / ignored for Qwen3-TTS Base)
+  speaker_ref: "assets/tts-reference.wav" # short clip for voice cloning (Base model: no predefined voices)
+  speaker_ref_text: "..."                 # transcript of the clip (optional, ICL mode)
   format: "wav"                           # mp3/wav/opus/aac supported by server
   speed: 1.0
 
@@ -244,7 +246,12 @@ Each iteration is logged and saved
 (`out/<slug>/iterations/iteration-N.{md,json}`).
 
 ### Step 6 — TTS rendering
-- Split script segments into TTS-sized chunks (≤ 4096 chars input limit).
+- Split script segments into TTS-sized chunks (≤ 500 chars by default; the
+  local Qwen3-TTS model silently caps rendered audio at ~40s (~800 chars), so
+  the chunk size must stay well under that — see `internal/tts` for the
+  default and `tts.max_chars` in the config for an override). Each rendered
+  chunk is verified against its expected speech duration; a truncated chunk is
+  split and re-rendered at half size, recursively.
 - Call TTS per chunk (sequential or small bounded concurrency); cache by
   `(voice, model, text-hash)`.
 - Assemble into a single `audio.wav`; optional ffmpeg encode to MP3 if available.
@@ -293,9 +300,16 @@ Normalization rules: title extracted from metadata/first H1, text cleaned
 - Single implementation covers chat + tool calling; streaming is **out of scope**.
 
 ### 6.4 Script writer (`internal/pipeline`)
-- `WriteScript(ctx, topic, corpus, brief, issues []string) (Script, error)` — primary LLM.
-- Prompt builders are pure functions → unit-testable snapshot tests.
-- Structured output (json_schema) so the script parses reliably.
+- `WriteScript(ctx, topic, summary, docs, issues []string) (Script, error)` — primary LLM.
+- Two-step: (1) a planning call produces a markdown outline (title, summary,
+  per-segment word targets ≤450, ≥3 body segments); (2) each segment is then
+  written as raw markdown against its target, with one re-write if a segment
+  lands under 75% of target. No JSON schema is enforced on the writer —
+  constrained decoding measurably degrades the granite 8B, so the writer
+  stays out of that path entirely.
+- Prompt builders are pure functions → unit-testable; the plan parse has a
+  deterministic fallback (intro+synthesis+outro at modest budget, enough
+  body segments to reach the target at ≤450 words/segment).
 
 ### 6.5 Critic & decision model (`internal/pipeline`, `internal/decision`)
 The critic is a **separate client** (`critic.llm`) from the primary LLM, with
@@ -323,8 +337,18 @@ with the systemone and the llm modes as the two implementations.
 
 ### 6.6 TTS + audio
 - `internal/tts`: `Synthesize(ctx, text) (io.ReadCloser, error)`; segments chunked
-  to ≤4096 chars; on error → retry w/ backoff.
+  to ≤500 chars (configurable via `tts.max_chars`; the local Qwen3-TTS model
+  silently caps rendered audio at ~40s/~800 chars); on error → retry w/ backoff;
+  rendered chunks are size-checked and truncated chunks are split and re-rendered.
 - `internal/audio`: parse/append WAV PCM frames; optional MP3 via ffmpeg subprocess.
+- **Voices**: the Qwen3-TTS Base variant has no predefined voices — `voice` is
+  accepted but ignored — so consistency comes from `tts.speaker_ref`
+  (base64-encoded reference clip, `speaker_ref_b64`, sent with every request)
+  plus the optional `tts.speaker_ref_text` transcript (`speaker_ref_text`, ICL
+  mode). The repo ships a short generated clip in `assets/tts-reference.wav`.
+  Alternatives: the CustomVoice variant has 9 named voices (Vivian, Serena,
+  Uncle_Fu, Dylan, Eric, Ryan, Aiden, Ono_Anna, Sohee); VoiceDesign designs a
+  voice via a natural-language description; Kokoro-82M has 54 named voices.
 
 **Two sourcing paths, one client.** `tts.base_url` points at any
 OpenAI-compatible `/v1/audio/speech` endpoint:

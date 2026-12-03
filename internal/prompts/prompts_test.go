@@ -10,18 +10,31 @@ func TestDefaultsRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptSystem, ScriptUser, CriticSystem, CriticUser, DecisionInstructions, DecisionCriteriaTrue, DecisionCriteriaFalse} {
+	for _, name := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptPlanSystem, ScriptPlanUser, ScriptPlanCheckSystem, ScriptPlanCheckUser, ScriptSegmentSystem, ScriptSegmentUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement, DecisionPlanDuplication} {
 		data := map[string]any{
 			"Topic": "test topic",
+			"Summary": "brief text",
 			"Brief": "brief text",
 			"DocsSummary": "doc summary",
+			"Docs": "doc summary",
 			"TrustedSources": "arxiv.org",
 			"TargetMinutes": 17,
 			"WordBudget": 2550,
 			"WPM": 150,
+			"WordsPerMinute": 150,
 			"PassThreshold": 0.8,
 			"Script": "script text",
+			"IntroWords": 255,
+			"BodyWords": 1836,
+			"SynthesisWords": 204,
+			"OutroWords": 255,
+			"Kind": "body",
+			"Index": 1,
+			"Total": 1,
+			"TargetWords": 600,
+			"Prior": "",
 			"Issues": "issue one",
+			"Segments": "1. [intro] Intro — ~200 words\n2. [body 1/3] Body 1 — ~400 words",
 		}
 		out, err := r.Render(name, data)
 		if err != nil {
@@ -65,27 +78,22 @@ func TestDecisionPromptRendersCriteria(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := r.Render(DecisionInstructions, map[string]any{"PassThreshold": 0.5})
-	if err != nil {
-		t.Fatal(err)
+	checks := map[string][]string{
+		DecisionTopicFit:   {"topic"},
+		DecisionAccuracy:   {"accurate", "grounded"},
+		DecisionCoverage:   {"key findings"},
+		DecisionLength:     {"15-20"},
+		DecisionEngagement: {"listener"},
 	}
-	for _, must := range []string{"topic_fit", "accuracy", "coverage", "length", "engagement", "0.5", "0.25", "0.30", "0.20", "0.15", "0.10"} {
-		if !strings.Contains(out, must) {
-			t.Fatalf("decision instructions missing %q:\n%s", must, out)
+	for name, musts := range checks {
+		out, err := r.Render(name, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	trueOut, err := r.Render(DecisionCriteriaTrue, map[string]any{"PassThreshold": 0.5})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(trueOut, "0.5") {
-		t.Fatalf("criteria.true missing pass threshold: %q", trueOut)
-	}
-	f, err := r.Render(DecisionCriteriaFalse, map[string]any{"PassThreshold": 0.5})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(f, "0.5") {
-		t.Fatalf("criteria.false missing pass threshold: %q", f)
+		for _, must := range musts {
+			if !strings.Contains(out, must) {
+				t.Fatalf("prompt %s missing %q:\n%s", name, must, out)
+			}
+		}
 	}
 }

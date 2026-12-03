@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ func setupRunner(t *testing.T, mockCriticFailures int, maxIterations int) (*Runn
 	cfg := config.Default()
 	cfg.Pipeline.MaxIterations = maxIterations
 	cfg.Pipeline.MaxResearchSteps = 4
+	cfg.Pipeline.MinWords = -1 // disable the length gate for mock-driven tests
 	agent := research.NewAgent("test topic", nil, []string{"https://example.org"}, nil, nil, promptReg, 4, nil)
 	return &Runner{
 		Cfg:        cfg,
@@ -79,7 +81,7 @@ func TestWriterAndParse(t *testing.T) {
 	}
 	m := mock.New(0)
 	cfg := pipelineConfig{TargetMinutes: 17, WordsPerMinute: 150, WordBudget: 2550}
-	script, err := WriteScript(context.Background(), m, promptReg, "test topic", "brief", nil, nil, cfg)
+	script, err := WriteScript(context.Background(), m, nil, promptReg, "test topic", "brief", nil, nil, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,5 +113,59 @@ func TestCriticAndParse(t *testing.T) {
 	}
 	if c.Score < 0.8 {
 		t.Fatalf("score = %v", c.Score)
+	}
+}
+
+func TestLoopEnforcesMinWordsGate(t *testing.T) {
+	cfg := config.Default()
+	cfg.Pipeline.MaxIterations = 3
+	cfg.Pipeline.MaxResearchSteps = 4
+	cfg.Pipeline.MinWords = 200 // mock scripts are ~150 words
+
+	promptReg, err := prompts.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := mock.New(0) // critic always passes
+	agent := research.NewAgent("test topic", nil, []string{"https://example.org"}, nil, nil, promptReg, 4, nil)
+	r := &Runner{
+		Cfg:        cfg,
+		Prompts:    promptReg,
+		Docs:       nil,
+		Primary:    m,
+		Critic:     m,
+		Decision:   nil, // llm decision path
+		Research:   agent,
+		TimeBudget: 5 * time.Second,
+	}
+
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Decision.Pass {
+		t.Fatalf("expected length gate to block a short script, got %+v", res.Decision)
+	}
+	if !strings.Contains(res.Decision.Reason, "words") {
+		t.Fatalf("reason should describe the length gate: %q", res.Decision.Reason)
+	}
+	if res.Script.TotalWords() >= 200 {
+		t.Fatalf("mock script should be under the gate, got %d words", res.Script.TotalWords())
+	}
+}
+
+func TestMinWordsForDefault(t *testing.T) {
+	cfg := config.Default()
+	cfg.Pipeline.MinWords = 0
+	if got := minWordsFor(cfg); got != cfg.WordBudget() {
+		t.Fatalf("minWordsFor = %d, want %d (target budget)", got, cfg.WordBudget())
+	}
+	cfg.Pipeline.MinWords = 500
+	if got := minWordsFor(cfg); got != 500 {
+		t.Fatalf("minWordsFor = %d, want 500", got)
+	}
+	cfg.Pipeline.MinWords = -1
+	if got := minWordsFor(cfg); got != 0 {
+		t.Fatalf("minWordsFor = %d, want 0 (disabled)", got)
 	}
 }
