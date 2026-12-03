@@ -107,7 +107,7 @@ type PolishConfig struct {
 // PipelineConfig tunes the research/write/critique loop.
 type PipelineConfig struct {
 	MaxIterations    int         `yaml:"max_iterations" json:"max_iterations"`         // default 4
-	TargetMinutes    int         `yaml:"target_minutes" json:"target_minutes"`         // default 17, must be 15..20
+	TargetMinutes    int         `yaml:"target_minutes" json:"target_minutes"`         // default 20, must be 1..max_target_minutes
 	WordsPerMinute   int         `yaml:"words_per_minute" json:"words_per_minute"`     // default 150
 	PassThreshold    float64     `yaml:"pass_threshold" json:"pass_threshold"`         // default 0.8, for the llm decision path
 	MaxResearchSteps int         `yaml:"max_research_steps" json:"max_research_steps"` // default 8
@@ -117,6 +117,9 @@ type PipelineConfig struct {
 	// target word budget (target_minutes * words_per_minute); negative disables
 	// the gate entirely.
 	MinWords int `yaml:"min_words" json:"min_words"`
+	// MaxTargetMinutes is the upper bound for per-job duration overrides.
+	// It prevents absurdly long generation requests. Default 60.
+	MaxTargetMinutes int `yaml:"max_target_minutes" json:"max_target_minutes"` // default 60, must be 1..120
 }
 
 // PathsConfig configures output and cache locations.
@@ -169,7 +172,7 @@ func Default() *Config {
 		Search:   SearchConfig{Provider: "none", MaxResults: 8},
 		TTS:      TTSConfig{MaxChars: 500, BatchSize: 4},
 		Sources:  SourcesConfig{Arxiv: true},
-		Pipeline: PipelineConfig{MaxIterations: 4, TargetMinutes: 17, WordsPerMinute: 150, PassThreshold: 0.8, MaxResearchSteps: 8, TimeBudget: "10m"},
+		Pipeline: PipelineConfig{MaxIterations: 4, TargetMinutes: 20, WordsPerMinute: 150, PassThreshold: 0.8, MaxResearchSteps: 8, TimeBudget: "10m", MaxTargetMinutes: 60},
 		Paths:    PathsConfig{OutputDir: home.OutputDir(), CacheDir: home.CacheDir()},
 		Server:   ServerConfig{Addr: ":8080", ReadTimeout: "15s", WriteTimeout: "30s"},
 	}
@@ -226,7 +229,10 @@ func (c *Config) normalize() {
 		c.Pipeline.MaxIterations = 4
 	}
 	if c.Pipeline.TargetMinutes == 0 {
-		c.Pipeline.TargetMinutes = 17
+		c.Pipeline.TargetMinutes = 20
+	}
+	if c.Pipeline.MaxTargetMinutes == 0 {
+		c.Pipeline.MaxTargetMinutes = 60
 	}
 	if c.Pipeline.WordsPerMinute == 0 {
 		c.Pipeline.WordsPerMinute = 150
@@ -353,8 +359,11 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("enable at least one source: sources.arxiv, a search provider, or sources.trusted_urls")
 	}
 	// pipeline bounds
-	if c.Pipeline.TargetMinutes < 15 || c.Pipeline.TargetMinutes > 20 {
-		return fmt.Errorf("pipeline.target_minutes must be in [15, 20], got %d", c.Pipeline.TargetMinutes)
+	if c.Pipeline.MaxTargetMinutes < 1 || c.Pipeline.MaxTargetMinutes > 120 {
+		return fmt.Errorf("pipeline.max_target_minutes must be in [1, 120], got %d", c.Pipeline.MaxTargetMinutes)
+	}
+	if c.Pipeline.TargetMinutes < 1 || c.Pipeline.TargetMinutes > c.Pipeline.MaxTargetMinutes {
+		return fmt.Errorf("pipeline.target_minutes must be in [1, %d] (max_target_minutes), got %d", c.Pipeline.MaxTargetMinutes, c.Pipeline.TargetMinutes)
 	}
 	if c.Pipeline.MaxIterations < 1 {
 		return fmt.Errorf("pipeline.max_iterations must be >= 1")
@@ -387,6 +396,14 @@ func (c *Config) Validate() error {
 		if _, err := os.Stat(file); err != nil {
 			return fmt.Errorf("prompts.files[%q]: %w", name, err)
 		}
+	}
+	return nil
+}
+
+// ValidateDuration checks that a per-job duration is within the allowed range.
+func (c *Config) ValidateDuration(minutes int) error {
+	if minutes < 1 || minutes > c.Pipeline.MaxTargetMinutes {
+		return fmt.Errorf("duration must be in [1, %d] (pipeline.max_target_minutes), got %d", c.Pipeline.MaxTargetMinutes, minutes)
 	}
 	return nil
 }

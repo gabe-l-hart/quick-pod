@@ -241,7 +241,9 @@ func (r *Runner) planChecker() PlanChecker {
 
 // Summarize condenses the research brief for the writer.
 func (r *Runner) Summarize(ctx context.Context, brief string) (string, error) {
-	system, err := r.Prompts.Render(prompts.SummarizeSystem, nil)
+	system, err := r.Prompts.Render(prompts.SummarizeSystem, map[string]any{
+		"TargetMinutes": r.Cfg.Pipeline.TargetMinutes,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -275,6 +277,7 @@ func (r *Runner) decide(ctx context.Context, script *Script, critique *Critique)
 		ScriptSummary:   scriptSummary(script),
 		CritiqueSummary: critiqueSummary(critique),
 		WordCount:       script.TotalWords(),
+		TargetMinutes:   r.Cfg.Pipeline.TargetMinutes,
 	}
 	res, err := r.Decision.Decide(ctx, in)
 	if err != nil {

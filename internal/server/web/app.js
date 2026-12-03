@@ -310,6 +310,17 @@ async function checkHealth() {
     const h = await api.get("/api/health");
     $("#health-dot").classList.remove("offline");
     $("#health-text").textContent = `online · ${h.out_dir?.split("/").pop() || "ready"}`;
+    // Update duration input hints from server config (defaults: 20 / max 60)
+    const durInput = $("#duration_minutes");
+    if (durInput && h.default_duration) {
+      durInput.placeholder = String(h.default_duration);
+      const hint = durInput.parentElement?.querySelector(".hint");
+      if (hint && h.max_duration) {
+        durInput.max = String(h.max_duration);
+        hint.innerHTML = `Target spoken length in minutes. Controls word budget (<code>minutes × wpm</code>). Default <code>${h.default_duration} min</code>, max <code>${h.max_duration} min</code>. Leave empty for default.`;
+      }
+    }
+    if (durInput && h.max_duration) durInput.max = String(h.max_duration);
   } catch {
     $("#health-dot").classList.add("offline");
     $("#health-text").textContent = "offline";
@@ -901,6 +912,19 @@ function initCreate() {
 
   initVoice();
 
+  // Duration: validate on input
+  const durInput = $("#duration_minutes");
+  if (durInput) {
+    durInput.addEventListener("input", () => {
+      const v = durInput.value.trim();
+      if (v === "") { durInput.setCustomValidity(""); return; }
+      const n = parseInt(v, 10);
+      const max = parseInt(durInput.max || "60", 10);
+      if (isNaN(n) || n < 1 || n > max) durInput.setCustomValidity(`Enter 1–${max} minutes`);
+      else durInput.setCustomValidity("");
+    });
+  }
+
   $("#create-form").addEventListener("submit", async (e)=>{
     e.preventDefault();
     const topic = $("#topic").value.trim();
@@ -909,6 +933,19 @@ function initCreate() {
     const voiceMode = state.voiceMode;
     const voiceText = $("#voice-text").value.trim();
     const hasVoice = voiceMode !== "default" && state.voiceFile;
+    // Duration: parse and validate (default 20, max from server config or 60)
+    let durationMinutes = null;
+    const durRaw = $("#duration_minutes")?.value.trim();
+    if (durRaw) {
+      const n = parseInt(durRaw, 10);
+      const max = parseInt($("#duration_minutes")?.max || "60", 10);
+      if (isNaN(n) || n < 1 || n > max) {
+        toast(`Duration must be 1–${max} minutes`, "error");
+        $("#duration_minutes").focus();
+        return;
+      }
+      durationMinutes = n;
+    }
     // Validate voice duration if needed
     if (voiceMode !== "default" && hasVoice) {
       if (state.voiceFile.size > 10*1024*1024) {
@@ -934,6 +971,7 @@ function initCreate() {
         const upd = $("#update_phase").value;
         if (upd) form.append("update_phase", upd);
         // Voice
+        if (durationMinutes !== null) form.append("duration_minutes", String(durationMinutes));
         form.append("voice_sample", state.voiceFile, state.voiceFile.name || "voice.wav");
         if (voiceText) form.append("voice_sample_text", voiceText);
         const resp = await api.postForm("/api/episodes", form);
@@ -948,11 +986,13 @@ function initCreate() {
           force_render: $("#force_render").checked || undefined,
           update_phase: $("#update_phase").value || undefined,
           voice_sample_text: voiceText || undefined,
+          duration_minutes: durationMinutes || undefined,
         };
         const resp = await api.post("/api/episodes", payload);
         data = resp.data;
       }
-      toast(`Queued ${data.episode_id}${hasVoice ? " with custom voice 🎙" : ""}`, "success");
+      const durNote = durationMinutes ? ` · ${durationMinutes} min` : "";
+      toast(`Queued ${data.episode_id}${hasVoice ? " with custom voice 🎙" : ""}${durNote}`, "success");
       startJobPoll(data.job_id, data.episode_id);
       $("#topic").value = "";
       $("#docs-list").innerHTML = ""; addDocRow();

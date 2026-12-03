@@ -31,6 +31,23 @@ func (s *Server) handleCreateEpisode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "topic is required")
 		return
 	}
+	// Normalize duration aliases: target_minutes / duration / duration_minutes
+	if req.DurationMinutes == 0 {
+		if req.TargetMinutes != 0 {
+			req.DurationMinutes = req.TargetMinutes
+		} else if req.Duration != 0 {
+			req.DurationMinutes = req.Duration
+		}
+	}
+	// Keep aliases in sync for job inspection
+	req.TargetMinutes = req.DurationMinutes
+	req.Duration = req.DurationMinutes
+	if req.DurationMinutes != 0 {
+		if err := s.cfg.ValidateDuration(req.DurationMinutes); err != nil {
+			writeErrorf(w, 400, "%v", err)
+			return
+		}
+	}
 	// Normalize voice aliases
 	if req.VoiceSampleB64 == "" && req.SpeakerRefB64 != "" {
 		req.VoiceSampleB64 = req.SpeakerRefB64
@@ -486,8 +503,8 @@ func (s *Server) parseCreateRequest(r *http.Request) (CreateEpisodeRequest, []by
 		}
 		// Topic (required)
 		req := CreateEpisodeRequest{
-			Topic:         r.FormValue("topic"),
-			UpdatePhase:   r.FormValue("update_phase"),
+			Topic:           r.FormValue("topic"),
+			UpdatePhase:     r.FormValue("update_phase"),
 			VoiceSampleText: r.FormValue("voice_sample_text"),
 		}
 		if req.VoiceSampleText == "" {
@@ -500,6 +517,28 @@ func (s *Server) parseCreateRequest(r *http.Request) (CreateEpisodeRequest, []by
 		req.Mock = parseBoolForm(r.FormValue("mock"))
 		req.Force = parseBoolForm(r.FormValue("force"))
 		req.ForceRender = parseBoolForm(r.FormValue("force_render"))
+		// Duration: support duration_minutes / target_minutes / duration aliases
+		if v := r.FormValue("duration_minutes"); v != "" {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				req.DurationMinutes = n
+			}
+		}
+		if req.DurationMinutes == 0 {
+			if v := r.FormValue("target_minutes"); v != "" {
+				if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+					req.DurationMinutes = n
+				}
+			}
+		}
+		if req.DurationMinutes == 0 {
+			if v := r.FormValue("duration"); v != "" {
+				if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+					req.DurationMinutes = n
+				}
+			}
+		}
+		req.TargetMinutes = req.DurationMinutes
+		req.Duration = req.DurationMinutes
 		// Also support voice_sample_b64 as form field for clients that cannot send file
 		if b64 := r.FormValue("voice_sample_b64"); b64 != "" {
 			req.VoiceSampleB64 = b64

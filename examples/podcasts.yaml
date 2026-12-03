@@ -66,7 +66,8 @@ sources:
 # ---------- PIPELINE ----------
 pipeline:
   max_iterations: 4                        # research+write+critique loops
-  target_minutes: 17                       # 15..20
+  target_minutes: 20                       # default episode length in minutes (1..max_target_minutes)
+  max_target_minutes: 60                   # upper bound for per-job duration overrides (1..120)
   min_words: 0                             # optional minimum script word count for PASS; 0 = target budget (target_minutes * wpm), negative disables
   words_per_minute: 150
   pass_threshold: 0.8                      # critique score needed to pass (llm decision path)

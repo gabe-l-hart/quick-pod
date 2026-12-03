@@ -44,6 +44,9 @@ type Options struct {
 	Version     bool
 	Polish      bool // --polish: force enable final polish pass (overrides pipeline.polish.enabled)
 	Stdout      io.Writer
+	// DurationMinutes overrides pipeline.target_minutes for this run (per-job).
+	// 0 means use the config default. Must be within [1, pipeline.max_target_minutes].
+	DurationMinutes int
 	// VoiceSamplePath is an optional override for tts.speaker_ref – a path to a short
 	// reference clip (WAV/MP3, <=30s) used to clone one consistent voice. When set it
 	// takes precedence over cfg.TTS.SpeakerRef. The file is copied into the episode
@@ -89,6 +92,14 @@ func RunWithConfig(ctx context.Context, cfg *config.Config, opts Options, stdout
 	// reuses s.cfg across concurrent jobs).
 	cfgCopy := *cfg
 	cfg = &cfgCopy
+	if opts.DurationMinutes != 0 {
+		if err := cfg.ValidateDuration(opts.DurationMinutes); err != nil {
+			return err
+		}
+		origTarget := cfg.Pipeline.TargetMinutes
+		cfg.Pipeline.TargetMinutes = opts.DurationMinutes
+		logf("duration: %d min (overridden from %d min default; %d wpm → ~%d words)", cfg.Pipeline.TargetMinutes, origTarget, cfg.Pipeline.WordsPerMinute, cfg.WordBudget())
+	}
 	if opts.Polish {
 		cfg.Pipeline.Polish.Enabled = true
 		if cfg.Pipeline.Polish.MinRatio == 0 {

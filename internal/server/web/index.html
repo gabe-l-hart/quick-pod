@@ -118,6 +118,12 @@
           </div>
 
           <div class="field">
+            <label for="duration_minutes">Duration <span style="text-transform:none;font-weight:400;letter-spacing:0">— minutes, <code>--duration</code> / <code>duration_minutes</code> (default 20, max 60)</span></label>
+            <input id="duration_minutes" class="input" type="number" min="1" max="60" step="1" placeholder="20" value="">
+            <div class="hint">Target spoken length in minutes. Controls word budget (<code>minutes × wpm</code>). Leave empty for default (20 min) or config <code>pipeline.target_minutes</code>.</div>
+          </div>
+
+          <div class="field">
             <label for="update_phase">Update phase <span style="text-transform:none;font-weight:400;letter-spacing:0">(<code>--update</code>)</span></label>
             <select id="update_phase" class="select">
               <option value="">— create new —</option>

@@ -95,9 +95,23 @@ func TestValidationRejectsBadTarget(t *testing.T) {
 	cfg.TTS.BaseURL = "http://x/v1"
 	cfg.TTS.Model = "t"
 	cfg.Sources.Arxiv = true
-	cfg.Pipeline.TargetMinutes = 30
+	// 30 is within default max 60, so set max lower to trigger error, or exceed max.
+	cfg.Pipeline.TargetMinutes = 61
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected error for target_minutes out of range")
+	}
+	// invalid max_target_minutes
+	cfg.Pipeline.TargetMinutes = 20
+	cfg.Pipeline.MaxTargetMinutes = 0 // will be normalized to 60 on load, but Validate should fail if set to invalid after normalize? Test explicit bad value.
+	cfg.Pipeline.MaxTargetMinutes = 200
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected error for max_target_minutes out of range")
+	}
+	// duration exceeding max_target_minutes should fail
+	cfg.Pipeline.MaxTargetMinutes = 30
+	cfg.Pipeline.TargetMinutes = 40
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected error for target_minutes > max_target_minutes")
 	}
 }
 

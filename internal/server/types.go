@@ -37,6 +37,13 @@ type CreateEpisodeRequest struct {
 	VoiceSampleText string `json:"voice_sample_text,omitempty"`
 	// SpeakerRefText is an alias for VoiceSampleText.
 	SpeakerRefText string `json:"speaker_ref_text,omitempty"`
+	// DurationMinutes overrides pipeline.target_minutes for this job (per-episode).
+	// Default is pipeline.target_minutes (20); max is pipeline.max_target_minutes (60).
+	DurationMinutes int `json:"duration_minutes,omitempty"`
+	// TargetMinutes is an alias for DurationMinutes (matches config key).
+	TargetMinutes int `json:"target_minutes,omitempty"`
+	// Duration is an alias for DurationMinutes (shorthand).
+	Duration int `json:"duration,omitempty"`
 }
 
 // CreateEpisodeResponse is the 202 Accepted body for POST /api/episodes.

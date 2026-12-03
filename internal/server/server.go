@@ -130,9 +130,12 @@ func (s *Server) routes() {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
-		"status":  "ok",
-		"time":    time.Now().UTC().Format(time.RFC3339),
-		"out_dir": s.outDir,
+		"status":               "ok",
+		"time":                 time.Now().UTC().Format(time.RFC3339),
+		"out_dir":              s.outDir,
+		"default_duration":     s.cfg.Pipeline.TargetMinutes,
+		"max_duration":         s.cfg.Pipeline.MaxTargetMinutes,
+		"words_per_minute":     s.cfg.Pipeline.WordsPerMinute,
 	})
 }
 
@@ -274,6 +277,13 @@ func (s *Server) runEpisodeJob(job *Job) {
 		}
 
 		// Build CLI options mirroring the POST body, including voice override.
+		dur := job.Request.DurationMinutes
+		if dur == 0 {
+			dur = job.Request.TargetMinutes
+		}
+		if dur == 0 {
+			dur = job.Request.Duration
+		}
 		opts := cli.Options{
 			Topic:           job.Request.Topic,
 			Docs:            job.Request.Docs,
@@ -285,6 +295,7 @@ func (s *Server) runEpisodeJob(job *Job) {
 			UpdatePhase:     job.Request.UpdatePhase,
 			VoiceSamplePath: job.VoiceSamplePath,
 			VoiceSampleText: job.VoiceSampleText,
+			DurationMinutes: dur,
 			Verbose:         false,
 			Stdout:          logWriter,
 		}

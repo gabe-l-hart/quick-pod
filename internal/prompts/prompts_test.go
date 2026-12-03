@@ -82,16 +82,20 @@ func TestDecisionPromptRendersCriteria(t *testing.T) {
 		DecisionTopicFit:   {"topic"},
 		DecisionAccuracy:   {"accurate", "grounded"},
 		DecisionCoverage:   {"key findings"},
-		DecisionLength:     {"15-20"},
+		DecisionLength:     {"target"},
 		DecisionEngagement: {"listener"},
 	}
 	for name, musts := range checks {
-		out, err := r.Render(name, nil)
+		data := map[string]any{"TargetMinutes": 20}
+		if name == DecisionTopicFit || name == DecisionAccuracy || name == DecisionCoverage || name == DecisionEngagement {
+			data = nil
+		}
+		out, err := r.Render(name, data)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, must := range musts {
-			if !strings.Contains(out, must) {
+			if !strings.Contains(strings.ToLower(out), strings.ToLower(must)) {
 				t.Fatalf("prompt %s missing %q:\n%s", name, must, out)
 			}
 		}
