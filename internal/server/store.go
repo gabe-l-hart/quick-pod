@@ -24,6 +24,10 @@ func scanEpisodes(outDir string) ([]EpisodeSummary, error) {
 		if !e.IsDir() {
 			continue
 		}
+		// Skip hidden/system directories (e.g. .voice-uploads, .git, .tmp)
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
 		dir := filepath.Join(outDir, e.Name())
 		metaPath := filepath.Join(dir, "meta.json")
 		raw, err := os.ReadFile(metaPath)
@@ -133,17 +137,55 @@ func metaToSummary(meta map[string]any, dir, dirName string) EpisodeSummary {
 			}
 		}
 	}
+	// Voice sample provenance: check for voice-sample file or meta reference
+	for _, vf := range []string{"voice-sample.wav", "voice-sample.mp3", "voice.wav", "voice-reference.wav"} {
+		if _, err := os.Stat(filepath.Join(dir, vf)); err == nil {
+			s.HasVoiceSample = true
+			s.VoiceFormat = strings.TrimPrefix(filepath.Ext(vf), ".")
+			break
+		}
+	}
+	if !s.HasVoiceSample {
+		if audio, ok := meta["audio"].(map[string]any); ok {
+			if ref, ok := audio["speaker_ref"].(string); ok && ref != "" {
+				if _, err := os.Stat(ref); err == nil {
+					s.HasVoiceSample = true
+					s.VoiceFormat = strings.TrimPrefix(filepath.Ext(ref), ".")
+				} else if _, err := os.Stat(filepath.Join(dir, filepath.Base(ref))); err == nil {
+					s.HasVoiceSample = true
+					s.VoiceFormat = strings.TrimPrefix(filepath.Ext(ref), ".")
+				}
+			}
+		}
+	}
 	return s
 }
 
 // findEpisodeDir resolves an episode ID to its on-disk directory.
 // It checks for an exact directory name match, then falls back to scanning
 // meta.json for episode_id/prompt_hash/slug matches to handle legacy dirs.
+//
+// The function is hardened against path traversal and against accidentally
+// returning the output root itself. It rejects empty/"." ids, cleans the
+// candidate, and verifies via isInside that the result is a descendant of
+// outDir.
 func findEpisodeDir(outDir, id string) (string, error) {
-	// Fast path: exact directory match.
-	candidate := filepath.Join(outDir, id)
-	if st, err := os.Stat(candidate); err == nil && st.IsDir() {
-		return candidate, nil
+	if strings.TrimSpace(id) == "" || id == "." || id == "/" {
+		return "", os.ErrNotExist
+	}
+	// Prevent path traversal: id must not contain ".." or separators that
+	// escape outDir. Clean and re-check.
+	if strings.Contains(id, "..") || strings.ContainsRune(id, os.PathSeparator) && strings.Contains(id, "/..") {
+		// Only allow simple names; if id contains path separators, treat it as
+		// unsafe and require exact meta match via scan. Fast path is skipped.
+	} else {
+		// Fast path: exact directory match, but only if inside outDir.
+		candidate := filepath.Join(outDir, id)
+		if isInside(outDir, candidate) {
+			if st, err := os.Stat(candidate); err == nil && st.IsDir() {
+				return candidate, nil
+			}
+		}
 	}
 	// Scan all episode dirs for matching episode_id or slug.
 	entries, err := os.ReadDir(outDir)
@@ -152,6 +194,9 @@ func findEpisodeDir(outDir, id string) (string, error) {
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
+			continue
+		}
+		if strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		dir := filepath.Join(outDir, e.Name())
@@ -177,12 +222,32 @@ func findEpisodeDir(outDir, id string) (string, error) {
 		if v, ok := meta["prompt_hash"].(string); ok && v == id {
 			return dir, nil
 		}
-		// Also check prefix match for convenience.
-		if strings.HasPrefix(id, e.Name()) || strings.HasPrefix(e.Name(), id) {
-			return dir, nil
+		// Also check prefix match for convenience, but require a minimum
+		// length to avoid accidental matches on short ids and ensure the
+		// directory is actually an episode (has meta.json we already tried).
+		if len(id) >= 4 && len(e.Name()) >= 4 {
+			if strings.HasPrefix(id, e.Name()) || strings.HasPrefix(e.Name(), id) {
+				return dir, nil
+			}
 		}
 	}
 	return "", os.ErrNotExist
+}
+
+// isInside reports whether child is the same as or a descendant of parent.
+// Both are cleaned and made absolute for comparison. It prevents path
+// traversal that could cause deletion of the entire output tree.
+func isInside(parent, child string) bool {
+	parent = filepath.Clean(parent)
+	child = filepath.Clean(child)
+	if parent == child {
+		return true
+	}
+	// Ensure parent ends with separator for prefix check.
+	if !strings.HasSuffix(parent, string(os.PathSeparator)) {
+		parent += string(os.PathSeparator)
+	}
+	return strings.HasPrefix(child, parent)
 }
 
 // loadEpisodeMeta loads and parses meta.json for an episode.

@@ -74,6 +74,19 @@ type TTSConfig struct {
 	// some models (e.g. Qwen3-TTS) for the ICL (in-context learning) mode.
 	// Leave empty to skip the ICL mode (the speaker embedding is still used).
 	SpeakerRefText string `yaml:"speaker_ref_text" json:"speaker_ref_text"`
+	// BatchSize caps the number of concurrent TTS requests. The TTS model
+	// itself limits how many clips can be rendered at once, so this is a
+	// fixed concurrency bound. When no speaker_ref is configured the first
+	// chunk is rendered in isolation to seed the voice clone, and the
+	// remaining chunks are batched at this concurrency.
+	BatchSize int `yaml:"batch_size" json:"batch_size"` // default 4
+	// Timeout is the per-request HTTP timeout for TTS synthesis.
+	// Individual chunks are small but the server may be slow under load;
+	// a generous timeout avoids spurious failures on long episodes.
+	Timeout string `yaml:"timeout" json:"timeout"` // e.g. "5m", default "10m"
+	// Retries is the number of retries for transient TTS failures
+	// (timeouts, 5xx, 429, deadline exceeded). 0 means use the default.
+	Retries int `yaml:"retries" json:"retries"` // default 5
 }
 
 // SearchConfig configures the general (non-arxiv) search provider.
@@ -89,18 +102,31 @@ type SourcesConfig struct {
 	TrustedURLs []string `yaml:"trusted_urls" json:"trusted_urls"` // prefix-matched
 }
 
+// PolishConfig controls the optional final polish pass that runs after all
+// segments have been written. It rewrites for segment continuity and removes
+// noise (e.g. echoed prompt fragments like "as plain paragraphs") while
+// preserving length.
+type PolishConfig struct {
+	Enabled  bool    `yaml:"enabled" json:"enabled"`     // master switch (default false — opt-in experiment)
+	MinRatio float64 `yaml:"min_ratio" json:"min_ratio"` // reject polish if polished_words < orig * MinRatio (default 0.95)
+}
+
 // PipelineConfig tunes the research/write/critique loop.
 type PipelineConfig struct {
-	MaxIterations    int     `yaml:"max_iterations" json:"max_iterations"`         // default 4
-	TargetMinutes    int     `yaml:"target_minutes" json:"target_minutes"`         // default 17, must be 15..20
-	WordsPerMinute   int     `yaml:"words_per_minute" json:"words_per_minute"`     // default 150
-	PassThreshold    float64 `yaml:"pass_threshold" json:"pass_threshold"`         // default 0.8, for the llm decision path
-	MaxResearchSteps int     `yaml:"max_research_steps" json:"max_research_steps"` // default 8
-	TimeBudget       string  `yaml:"time_budget" json:"time_budget"`               // e.g. "10m", default 10m
+	MaxIterations    int         `yaml:"max_iterations" json:"max_iterations"`         // default 4
+	TargetMinutes    int         `yaml:"target_minutes" json:"target_minutes"`         // default 20, must be 1..max_target_minutes
+	WordsPerMinute   int         `yaml:"words_per_minute" json:"words_per_minute"`     // default 150
+	PassThreshold    float64     `yaml:"pass_threshold" json:"pass_threshold"`         // default 0.8, for the llm decision path
+	MaxResearchSteps int         `yaml:"max_research_steps" json:"max_research_steps"` // default 8
+	TimeBudget       string      `yaml:"time_budget" json:"time_budget"`               // e.g. "10m", default 10m
+	Polish          PolishConfig `yaml:"polish" json:"polish"`                        // optional final pass
 	// MinWords is the minimum script word count for PASS. 0 derives it from the
 	// target word budget (target_minutes * words_per_minute); negative disables
 	// the gate entirely.
 	MinWords int `yaml:"min_words" json:"min_words"`
+	// MaxTargetMinutes is the upper bound for per-job duration overrides.
+	// It prevents absurdly long generation requests. Default 60.
+	MaxTargetMinutes int `yaml:"max_target_minutes" json:"max_target_minutes"` // default 60, must be 1..120
 }
 
 // PathsConfig configures output and cache locations.
@@ -151,9 +177,9 @@ func Default() *Config {
 			SchemaStyle: "llamacpp",
 		},
 		Search:   SearchConfig{Provider: "none", MaxResults: 8},
-		TTS:      TTSConfig{MaxChars: 500},
+		TTS:      TTSConfig{MaxChars: 500, BatchSize: 4, Timeout: "10m", Retries: 5},
 		Sources:  SourcesConfig{Arxiv: true},
-		Pipeline: PipelineConfig{MaxIterations: 4, TargetMinutes: 17, WordsPerMinute: 150, PassThreshold: 0.8, MaxResearchSteps: 8, TimeBudget: "10m"},
+		Pipeline: PipelineConfig{MaxIterations: 4, TargetMinutes: 20, WordsPerMinute: 150, PassThreshold: 0.8, MaxResearchSteps: 8, TimeBudget: "10m", MaxTargetMinutes: 60},
 		Paths:    PathsConfig{OutputDir: home.OutputDir(), CacheDir: home.CacheDir()},
 		Server:   ServerConfig{Addr: ":8080", ReadTimeout: "15s", WriteTimeout: "30s"},
 	}
@@ -210,7 +236,10 @@ func (c *Config) normalize() {
 		c.Pipeline.MaxIterations = 4
 	}
 	if c.Pipeline.TargetMinutes == 0 {
-		c.Pipeline.TargetMinutes = 17
+		c.Pipeline.TargetMinutes = 20
+	}
+	if c.Pipeline.MaxTargetMinutes == 0 {
+		c.Pipeline.MaxTargetMinutes = 60
 	}
 	if c.Pipeline.WordsPerMinute == 0 {
 		c.Pipeline.WordsPerMinute = 150
@@ -223,6 +252,9 @@ func (c *Config) normalize() {
 	}
 	if c.Pipeline.TimeBudget == "" {
 		c.Pipeline.TimeBudget = "10m"
+	}
+	if c.Pipeline.Polish.Enabled && c.Pipeline.Polish.MinRatio == 0 {
+		c.Pipeline.Polish.MinRatio = 0.95
 	}
 	if c.Server.Addr == "" {
 		c.Server.Addr = ":8080"
@@ -241,6 +273,15 @@ func (c *Config) normalize() {
 	}
 	if c.TTS.MaxChars == 0 {
 		c.TTS.MaxChars = 500
+	}
+	if c.TTS.BatchSize == 0 {
+		c.TTS.BatchSize = 4
+	}
+	if c.TTS.Timeout == "" {
+		c.TTS.Timeout = "10m"
+	}
+	if c.TTS.Retries == 0 {
+		c.TTS.Retries = 5
 	}
 	if c.Paths.OutputDir == "" {
 		c.Paths.OutputDir = home.OutputDir()
@@ -308,6 +349,15 @@ func (c *Config) Validate() error {
 	if c.TTS.MaxChars < 50 || c.TTS.MaxChars > 4096 {
 		return fmt.Errorf("tts.max_chars must be in [50, 4096], got %d", c.TTS.MaxChars)
 	}
+	if c.TTS.BatchSize < 1 || c.TTS.BatchSize > 32 {
+		return fmt.Errorf("tts.batch_size must be in [1, 32], got %d", c.TTS.BatchSize)
+	}
+	if _, err := time.ParseDuration(c.TTS.Timeout); err != nil {
+		return fmt.Errorf("tts.timeout: %w", err)
+	}
+	if c.TTS.Retries < 0 || c.TTS.Retries > 10 {
+		return fmt.Errorf("tts.retries must be in [0, 10], got %d", c.TTS.Retries)
+	}
 	if c.TTS.SpeakerRef != "" {
 		if _, err := os.Stat(c.TTS.SpeakerRef); err != nil {
 			return fmt.Errorf("tts.speaker_ref: %w", err)
@@ -328,8 +378,11 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("enable at least one source: sources.arxiv, a search provider, or sources.trusted_urls")
 	}
 	// pipeline bounds
-	if c.Pipeline.TargetMinutes < 15 || c.Pipeline.TargetMinutes > 20 {
-		return fmt.Errorf("pipeline.target_minutes must be in [15, 20], got %d", c.Pipeline.TargetMinutes)
+	if c.Pipeline.MaxTargetMinutes < 1 || c.Pipeline.MaxTargetMinutes > 120 {
+		return fmt.Errorf("pipeline.max_target_minutes must be in [1, 120], got %d", c.Pipeline.MaxTargetMinutes)
+	}
+	if c.Pipeline.TargetMinutes < 1 || c.Pipeline.TargetMinutes > c.Pipeline.MaxTargetMinutes {
+		return fmt.Errorf("pipeline.target_minutes must be in [1, %d] (max_target_minutes), got %d", c.Pipeline.MaxTargetMinutes, c.Pipeline.TargetMinutes)
 	}
 	if c.Pipeline.MaxIterations < 1 {
 		return fmt.Errorf("pipeline.max_iterations must be >= 1")
@@ -342,6 +395,11 @@ func (c *Config) Validate() error {
 	}
 	if d, err := time.ParseDuration(c.Pipeline.TimeBudget); err != nil || d <= 0 {
 		return fmt.Errorf("pipeline.time_budget must be a positive duration (e.g. \"10m\"): %v", err)
+	}
+	if c.Pipeline.Polish.Enabled {
+		if c.Pipeline.Polish.MinRatio <= 0 || c.Pipeline.Polish.MinRatio > 1 {
+			return fmt.Errorf("pipeline.polish.min_ratio must be in (0, 1], got %v", c.Pipeline.Polish.MinRatio)
+		}
 	}
 	if c.Server.Addr == "" {
 		return fmt.Errorf("server.addr must not be empty")
@@ -357,6 +415,14 @@ func (c *Config) Validate() error {
 		if _, err := os.Stat(file); err != nil {
 			return fmt.Errorf("prompts.files[%q]: %w", name, err)
 		}
+	}
+	return nil
+}
+
+// ValidateDuration checks that a per-job duration is within the allowed range.
+func (c *Config) ValidateDuration(minutes int) error {
+	if minutes < 1 || minutes > c.Pipeline.MaxTargetMinutes {
+		return fmt.Errorf("duration must be in [1, %d] (pipeline.max_target_minutes), got %d", c.Pipeline.MaxTargetMinutes, minutes)
 	}
 	return nil
 }

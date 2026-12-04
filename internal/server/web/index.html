@@ -70,6 +70,59 @@
             <div class="hint">Local paths, URLs, or arXiv IDs (e.g. <code>1706.03762</code>). Empty rows are ignored.</div>
           </div>
 
+          <div class="field wide">
+            <label>Voice sample <span style="text-transform:none;font-weight:400;letter-spacing:0">— TTS voice cloning (optional, API: <code>voice_sample</code> file or <code>voice_sample_b64</code>)</span></label>
+            <div class="voice-box" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px;display:grid;gap:10px">
+              <div class="voice-modes" style="display:flex;gap:8px;flex-wrap:wrap">
+                <label class="radio-card" style="flex:1 1 120px;display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-elevated);cursor:pointer"><input type="radio" name="voice_mode" value="default" checked><span><strong style="display:block;font-size:13px">Default</strong><small style="color:var(--text-muted);font-size:11px">Config or random</small></span></label>
+                <label class="radio-card" style="flex:1 1 120px;display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-elevated);cursor:pointer"><input type="radio" name="voice_mode" value="upload"><span><strong style="display:block;font-size:13px">Upload WAV</strong><small style="color:var(--text-muted);font-size:11px">Choose file ≤30s</small></span></label>
+                <label class="radio-card" style="flex:1 1 120px;display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-elevated);cursor:pointer"><input type="radio" name="voice_mode" value="record"><span><strong style="display:block;font-size:13px">Record mic</strong><small style="color:var(--text-muted);font-size:11px">Speak 5–15s</small></span></label>
+              </div>
+              <div id="voice-upload-panel" class="voice-panel" hidden>
+                <label class="btn btn-ghost btn-sm" for="voice-file" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px">📁 Choose WAV/MP3</label>
+                <input type="file" id="voice-file" accept=".wav,audio/wav,audio/*,.mp3,audio/mpeg" hidden>
+                <div id="voice-upload-preview" hidden style="margin-top:10px">
+                  <audio id="voice-upload-audio" controls style="width:100%"></audio>
+                  <div id="voice-upload-info" class="hint" style="margin-top:6px"></div>
+                  <button type="button" id="voice-upload-clear" class="btn btn-ghost btn-sm" style="margin-top:6px">Remove</button>
+                </div>
+                <div id="voice-upload-error" class="hint" style="color:var(--danger);margin-top:6px" hidden></div>
+              </div>
+              <div id="voice-record-panel" class="voice-panel" hidden>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <button type="button" id="record-btn" class="btn btn-primary">● Record</button>
+                  <span id="record-timer" style="font-family:var(--font-mono);font-size:13px">0:00 / 0:30</span>
+                  <span id="record-status" class="hint"></span>
+                </div>
+                <canvas id="record-canvas" width="320" height="48" style="width:100%;margin-top:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg);display:none"></canvas>
+                <div id="record-level" style="height:4px;background:var(--border);border-radius:999px;overflow:hidden;margin-top:8px;display:none"><div id="record-level-bar" style="height:100%;width:0;background:linear-gradient(90deg,var(--accent),#f59e0b);transition:width 0.06s"></div></div>
+                <div id="voice-record-preview" hidden style="margin-top:10px">
+                  <audio id="voice-record-audio" controls style="width:100%"></audio>
+                  <div id="voice-record-info" class="hint" style="margin-top:6px"></div>
+                  <button type="button" id="voice-record-clear" class="btn btn-ghost btn-sm" style="margin-top:6px">Re-record</button>
+                </div>
+                <div id="record-error" class="hint" style="color:var(--danger);margin-top:6px" hidden></div>
+              </div>
+              <div class="field" style="margin-top:2px">
+                <label for="voice-text" style="font-size:11px">Voice transcript <span style="text-transform:none;font-weight:400;letter-spacing:0">(optional, ICL mode)</span></label>
+                <input id="voice-text" class="input" placeholder="Exact words spoken in the sample, e.g. &quot;Hello, this is my voice.&quot;">
+                <div class="hint">If provided, some models (Qwen3-TTS) use it for in-context learning. Leave empty to use speaker embedding only.</div>
+              </div>
+              <div class="voice-preview-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px">
+                <button type="button" id="voice-preview-btn" class="btn btn-ghost btn-sm" hidden>▶ Preview cloned voice</button>
+                <span id="voice-preview-status" class="hint"></span>
+              </div>
+              <audio id="voice-preview-audio" controls hidden style="width:100%;margin-top:4px"></audio>
+            </div>
+            <div class="hint">Max 30s WAV/MP3, ~10 MB. When set, all TTS chunks use this voice (no self-clone isolation). The sample is copied to <code>voice-sample.wav</code> in the episode dir.</div>
+          </div>
+
+          <div class="field">
+            <label for="duration_minutes">Duration <span style="text-transform:none;font-weight:400;letter-spacing:0">— minutes, <code>--duration</code> / <code>duration_minutes</code> (default 20, max 60)</span></label>
+            <input id="duration_minutes" class="input" type="number" min="1" max="60" step="1" placeholder="20" value="">
+            <div class="hint">Target spoken length in minutes. Controls word budget (<code>minutes × wpm</code>). Leave empty for default (20 min) or config <code>pipeline.target_minutes</code>.</div>
+          </div>
+
           <div class="field">
             <label for="update_phase">Update phase <span style="text-transform:none;font-weight:400;letter-spacing:0">(<code>--update</code>)</span></label>
             <select id="update_phase" class="select">
@@ -84,7 +137,7 @@
           <div class="field">
             <label>Flags</label>
             <div class="toggles">
-              <label class="toggle"><input type="checkbox" id="mock" checked> <span><code>mock</code> — deterministic offline LLM</span></label>
+              <label class="toggle"><input type="checkbox" id="mock"> <span><code>mock</code> — deterministic offline LLM</span></label>
               <label class="toggle"><input type="checkbox" id="dry_run"> <span><code>dry_run</code> — skip TTS</span></label>
               <label class="toggle"><input type="checkbox" id="force"> <span><code>force</code> — overwrite same hash</span></label>
               <label class="toggle"><input type="checkbox" id="force_render"> <span><code>force_render</code> — render on FAIL</span></label>

@@ -44,7 +44,11 @@ func main() {
 		version    bool
 		serve      bool
 		serveAddr  string
-		serveWeb   bool
+		serveWeb        bool
+		voiceSamplePath string
+		voiceSampleText string
+		polish          bool
+		durationMinutes int
 	)
 	var docs stringSlice
 	flag.StringVar(&configPath, "config", "", "path to the config file (default: $QUICK_POD_HOME/podcasts.yaml, or "+"~/Library/Application Support/quick-pod/podcasts.yaml on macOS)")
@@ -60,6 +64,11 @@ func main() {
 	flag.BoolVar(&version, "version", false, "print version and exit")
 	flag.BoolVar(&serve, "serve", false, "run as REST server instead of CLI (see --addr)")
 	flag.StringVar(&serveAddr, "addr", "", "listen address for --serve (overrides server.addr in config, default :8080)")
+	flag.StringVar(&voiceSamplePath, "voice", "", "path to WAV/MP3 file for voice cloning (overrides tts.speaker_ref, max 30s)")
+	flag.StringVar(&voiceSampleText, "voice-text", "", "transcript of the voice sample for ICL mode (optional)")
+	flag.BoolVar(&polish, "polish", false, "run final polish pass for continuity/noise removal (overrides pipeline.polish.enabled)")
+	flag.IntVar(&durationMinutes, "duration", 0, "target episode duration in minutes (per-job, default from pipeline.target_minutes, max pipeline.max_target_minutes)")
+	flag.IntVar(&durationMinutes, "target-minutes", 0, "alias for --duration")
 	flag.BoolVar(&serveWeb, "web", false, "enable web UI (also server.enable_web in config)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "podcast — research-driven podcast script → audio\n\n")
@@ -91,18 +100,22 @@ func main() {
 	}
 
 	opts := cli.Options{
-		ConfigPath:  configPath,
-		Topic:       topic,
-		Docs:        docs,
-		OutDir:      outDir,
-		DryRun:      dryRun,
-		Mock:        mock,
-		ForceRender: forceRender,
-		Force:       force,
-		UpdatePhase: updatePhase,
-		Verbose:     verbose,
-		Version:     version,
-		Stdout:      os.Stdout,
+		ConfigPath:      configPath,
+		Topic:           topic,
+		Docs:            docs,
+		OutDir:          outDir,
+		DryRun:          dryRun,
+		Mock:            mock,
+		ForceRender:     forceRender,
+		Force:           force,
+		UpdatePhase:     updatePhase,
+		Verbose:         verbose,
+		Version:         version,
+		VoiceSamplePath: voiceSamplePath,
+		VoiceSampleText: voiceSampleText,
+		Polish:          polish,
+		DurationMinutes: durationMinutes,
+		Stdout:          os.Stdout,
 	}
 
 	ctx := context.Background()

@@ -25,6 +25,25 @@ type CreateEpisodeRequest struct {
 	// UpdatePhase re-uses a prior episode's artifacts for one phase (mirrors --update).
 	// Valid: "", "research", "script", "render".
 	UpdatePhase string `json:"update_phase,omitempty"`
+	// VoiceSampleB64 is a base64-encoded WAV/MP3 used to clone the TTS voice.
+	// It is the API equivalent of tts.speaker_ref / --voice. Either this or a
+	// multipart "voice_sample" file may be supplied. The server stores it as a
+	// temporary file and threads it to the pipeline as an override.
+	VoiceSampleB64 string `json:"voice_sample_b64,omitempty"`
+	// SpeakerRefB64 is an alias for VoiceSampleB64 (matches the TTS endpoint naming).
+	SpeakerRefB64 string `json:"speaker_ref_b64,omitempty"`
+	// VoiceSampleText is the transcript of the voice sample, passed as
+	// speaker_ref_text for ICL mode (optional).
+	VoiceSampleText string `json:"voice_sample_text,omitempty"`
+	// SpeakerRefText is an alias for VoiceSampleText.
+	SpeakerRefText string `json:"speaker_ref_text,omitempty"`
+	// DurationMinutes overrides pipeline.target_minutes for this job (per-episode).
+	// Default is pipeline.target_minutes (20); max is pipeline.max_target_minutes (60).
+	DurationMinutes int `json:"duration_minutes,omitempty"`
+	// TargetMinutes is an alias for DurationMinutes (matches config key).
+	TargetMinutes int `json:"target_minutes,omitempty"`
+	// Duration is an alias for DurationMinutes (shorthand).
+	Duration int `json:"duration,omitempty"`
 }
 
 // CreateEpisodeResponse is the 202 Accepted body for POST /api/episodes.
@@ -38,21 +57,23 @@ type CreateEpisodeResponse struct {
 
 // EpisodeSummary is a brief view returned by GET /api/episodes.
 type EpisodeSummary struct {
-	EpisodeID    string   `json:"episode_id"`
-	Slug         string   `json:"slug"`
-	PromptHash   string   `json:"prompt_hash"`
-	Topic        string   `json:"topic"`
-	Dir          string   `json:"dir"`
-	HasAudio     bool     `json:"has_audio"`
-	AudioFormat  string   `json:"audio_format,omitempty"`
-	AudioSeconds float64  `json:"audio_seconds,omitempty"`
-	WordCount    int      `json:"word_count,omitempty"`
-	DurationSec  float64  `json:"duration_sec,omitempty"`
-	Iterations   int      `json:"iterations"`
-	Verdict      string   `json:"verdict,omitempty"`
-	VerdictPass  *bool    `json:"verdict_pass,omitempty"`
-	GeneratedAt  string   `json:"generated_at,omitempty"`
-	SourcesCount int      `json:"sources_count,omitempty"`
+	EpisodeID      string  `json:"episode_id"`
+	Slug           string  `json:"slug"`
+	PromptHash     string  `json:"prompt_hash"`
+	Topic          string  `json:"topic"`
+	Dir            string  `json:"dir"`
+	HasAudio       bool    `json:"has_audio"`
+	AudioFormat    string  `json:"audio_format,omitempty"`
+	AudioSeconds   float64 `json:"audio_seconds,omitempty"`
+	WordCount      int     `json:"word_count,omitempty"`
+	DurationSec    float64 `json:"duration_sec,omitempty"`
+	Iterations     int     `json:"iterations"`
+	Verdict        string  `json:"verdict,omitempty"`
+	VerdictPass    *bool   `json:"verdict_pass,omitempty"`
+	GeneratedAt    string  `json:"generated_at,omitempty"`
+	SourcesCount   int     `json:"sources_count,omitempty"`
+	HasVoiceSample bool    `json:"has_voice_sample,omitempty"`
+	VoiceFormat    string  `json:"voice_format,omitempty"`
 }
 
 // EpisodeDetail is the full view returned by GET /api/episodes/{id}.
@@ -98,6 +119,10 @@ type Job struct {
 	Logs       []string             `json:"logs,omitempty"`
 	// internal: episode dir on disk
 	EpisodeDir string `json:"-"`
+	// Voice sample for this job (internal, not serialized to client except HasVoiceSample).
+	VoiceSamplePath string `json:"-"`
+	VoiceSampleText string `json:"-"`
+	HasVoiceSample  bool   `json:"has_voice_sample,omitempty"`
 }
 
 // PaginatedJobsResponse is GET /api/jobs.

@@ -121,6 +121,20 @@ The client base64-encodes the clip into `speaker_ref_b64` (plus
 voice. The repo ships a 3.6s reference clip in `assets/tts-reference.wav`
 (generated once from the model — replace it with a clip of your own voice).
 
+Per-episode voices are also possible without touching the config file:
+
+- **CLI**: `podcast --topic "..." --voice ./my-voice.wav --voice-text "Hello world"`
+- **REST API**: `POST /api/episodes` as `multipart/form-data` with `voice_sample` file
+  + `voice_sample_text`, or as JSON with `voice_sample_b64` (base64 WAV) +
+  `voice_sample_text`; `speaker_ref_b64`/`speaker_ref_text` are aliases
+- **WebUI**: the "Voice sample" card lets you *Upload WAV/MP3* (≤30s, ≤10 MB) or
+  *Record from mic* (browser `getUserMedia` → WAV encoder, 5–15s ideal, live
+  level meter + waveform, preview playback), optional transcript, and a
+  *Preview cloned voice* button that hits `POST /api/voice/preview` (which
+  synthesizes a test phrase with your sample via the configured TTS). The
+  chosen sample is copied to `voice-sample.wav` in the episode dir for
+  provenance and served at `GET /api/episodes/{id}/voice`.
+
 For a different voice model rather than a different clip in this variant: the
 `Qwen3-TTS-12Hz-1.7B-CustomVoice` model ships 9 predefined voices (Vivian,
 Serena, Uncle_Fu, Dylan, Eric, Ryan, Aiden, Ono_Anna, Sohee) selected by a
@@ -392,9 +406,14 @@ the embedded UI if both are set.
   `GET /api/episodes/{id}/audio` (HTTP Range).
 * **Create** — collapsible form mirroring CLI flags exactly: `topic` (required textarea),
   `docs` (repeatable inputs for URLs/arXiv IDs/paths), `mock`/`dry_run`/`force`/
-  `force_render` toggles, `update_phase` select. Submit → `POST /api/episodes` →
-  `202 {job_id}` → live-polls `GET /api/jobs/{id}` showing logs in a console pane.
-  Conflict `409` is surfaced as “already exists — use force”.
+  `force_render` toggles, `update_phase` select, **Voice sample** card (Default / Upload
+  WAV-MP3 ≤30s / Record from mic with live level meter + waveform, 5–15s ideal,
+  transcript input, *Preview cloned voice* via `POST /api/voice/preview`). Submit →
+  `POST /api/episodes` as `multipart/form-data` when a voice file is present (otherwise
+  JSON) → `202 {job_id}` → live-polls `GET /api/jobs/{id}` showing logs in a console
+  pane. Conflict `409` is surfaced as “already exists — use force”. Voice uploads are
+  stored as `voice-sample.wav` in the episode dir and served at
+  `GET /api/episodes/{id}/voice`.
 * **Detail** — click any card → modal with tabs: Overview (meta table + audio player),
   Script (`script.json` + `script.md`), Research (`research.json` + `research.md`),
   Critique, Iterations. Delete action calls `DELETE /api/episodes/{id}` with confirm.

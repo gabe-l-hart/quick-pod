@@ -108,8 +108,8 @@ func fallbackOutline(target int, topic string) *outline {
 	if nBody < 3 {
 		nBody = 3
 	}
-	if nBody > 8 {
-		nBody = 8
+	if nBody > 24 {
+		nBody = 24
 	}
 	per := bodyBudget / nBody
 	out := &outline{
@@ -134,6 +134,13 @@ func clampInt(n, lo, hi int) int {
 		return hi
 	}
 	return n
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func parseOutline(content string) *outline {
@@ -437,6 +444,15 @@ func WriteScript(ctx context.Context, llmClient LLM, judge PlanChecker, registry
 		})
 	}
 
+	// Deterministic post-hoc cleaning: strip echoed instruction noise that
+	// occasionally leaks into segments (e.g. "as plain paragraphs.") even
+	// when the model otherwise follows the prompt. This runs unconditionally
+	// and never meaningfully shortens — it only removes brief instruction
+	// fragments, not substantive content.
+	for i := range segments {
+		segments[i].Text = cleanSegmentText(segments[i].Text)
+	}
+
 	// re-derive approx_sec from word count
 	wpm := cfg.WordsPerMinute
 	for i := range segments {
@@ -469,7 +485,9 @@ func writeSegmentWithBudget(ctx context.Context, llmClient LLM, registry *prompt
 
 // writeSegment produces one segment of the episode.
 func writeSegment(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, docs []documents.Document, spec plannedSegment, prior []priorSection, issues []string, cfg pipelineConfig) (*Segment, error) {
-	system, err := registry.Render(prompts.ScriptSegmentSystem, nil)
+	system, err := registry.Render(prompts.ScriptSegmentSystem, map[string]any{
+		"TargetMinutes": cfg.TargetMinutes,
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -50,8 +50,37 @@ func New(baseURL, apiKey, model, voice, format string, speed float64, verbose bo
 	if speed == 0 {
 		speed = 1.0
 	}
-	return &Client{BaseURL: baseURL, APIKey: apiKey, Model: model, Voice: voice, Format: format, Speed: speed, HTTP: &http.Client{Timeout: 5 * time.Minute}, Verbose: verbose}
+	return &Client{BaseURL: baseURL, APIKey: apiKey, Model: model, Voice: voice, Format: format, Speed: speed, HTTP: &http.Client{Timeout: 10 * time.Minute}, Verbose: verbose}
 }
+
+// NewWithTimeout is like New but allows overriding the HTTP client timeout.
+// An empty timeout string leaves the default (10m). A duration string like "5m"
+// is parsed; invalid values fall back to the default.
+func NewWithTimeout(baseURL, apiKey, model, voice, format string, speed float64, timeout string, verbose bool) *Client {
+	c := New(baseURL, apiKey, model, voice, format, speed, verbose)
+	if timeout != "" {
+		if d, err := time.ParseDuration(timeout); err == nil && d > 0 {
+			c.HTTP = &http.Client{Timeout: d}
+		}
+	}
+	return c
+}
+
+// Clone returns a shallow copy of the client with its SpeakerRef bytes
+// duplicated, suitable for concurrent use. The underlying http.Client is
+// shared (it is safe for concurrent use).
+func (c *Client) Clone() *Client {
+	nc := *c
+	if len(c.SpeakerRef) > 0 {
+		nc.SpeakerRef = append([]byte(nil), c.SpeakerRef...)
+	}
+	return &nc
+}
+
+// DefaultBatchSize is the default parallelism limit for concurrent TTS
+// requests. It reflects the batch capacity of the TTS model itself; callers
+// should not exceed it without risking server overload or degraded quality.
+const DefaultBatchSize = 4
 
 // Synthesize renders one chunk of text and returns the audio bytes.
 func (c *Client) Synthesize(ctx context.Context, text string) ([]byte, error) {
@@ -62,6 +91,7 @@ func (c *Client) Synthesize(ctx context.Context, text string) ([]byte, error) {
 	if text == "" {
 		return nil, fmt.Errorf("tts: empty text")
 	}
+	hadRef := len(c.SpeakerRef) > 0
 	reqBody := map[string]any{
 		"model":           c.Model,
 		"input":           text,
@@ -108,6 +138,13 @@ func (c *Client) Synthesize(ctx context.Context, text string) ([]byte, error) {
 	if len(out) == 0 {
 		return nil, fmt.Errorf("tts: empty audio response")
 	}
+	// If no voice was pre-configured, pin the voice to the first successful
+	// render. Subsequent chunks then clone that voice instead of getting a
+	// differently-seeded random speaker each time.
+	if !hadRef {
+		c.SpeakerRef = append([]byte(nil), out...)
+		c.SpeakerRefText = text
+	}
 	return out, nil
 }
 
@@ -115,7 +152,7 @@ func (c *Client) httpClient() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{Timeout: 5 * time.Minute}
+	return &http.Client{Timeout: 10 * time.Minute}
 }
 
 // DefaultMaxChars is the fallback per-request input cap used when a caller

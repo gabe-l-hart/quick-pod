@@ -48,6 +48,9 @@ tts:
                                            # differently-seeded random speaker
   # speaker_ref_text: "The words spoken in the reference clip."  # transcript for ICL mode
                                            # (optional; speaker embedding works without it)
+  # batch_size: 4                          # max concurrent TTS requests; when speaker_ref is
+                                           # unset the first chunk is rendered in isolation to
+                                           # seed self-cloning, the rest are batched at this limit
 
 # ---------- SEARCH / SOURCES ----------
 search:
@@ -63,12 +66,17 @@ sources:
 # ---------- PIPELINE ----------
 pipeline:
   max_iterations: 4                        # research+write+critique loops
-  target_minutes: 17                       # 15..20
+  target_minutes: 20                       # default episode length in minutes (1..max_target_minutes)
+  max_target_minutes: 60                   # upper bound for per-job duration overrides (1..120)
   min_words: 0                             # optional minimum script word count for PASS; 0 = target budget (target_minutes * wpm), negative disables
   words_per_minute: 150
   pass_threshold: 0.8                      # critique score needed to pass (llm decision path)
   max_research_steps: 8                    # tool-call cap per research pass
   time_budget: "10m"                       # global wall-clock cap
+  polish:                                  # optional final pass — rewrites for continuity/noise removal
+    enabled: false                         # master switch (default false — opt-in experiment)
+    min_ratio: 0.95                        # reject polish if polished_words < orig * min_ratio (default 0.95)
+                                           # also available as --polish flag per run
 
 # ---------- PATHS ----------
 # All paths default to inside $QUICK_POD_HOME (which defaults to the

@@ -27,6 +27,7 @@ type Input struct {
 	ScriptSummary   string
 	CritiqueSummary string // compact JSON/text summary of the full critique
 	WordCount       int    // total words in the draft script (for programmatic checks)
+	TargetMinutes   int    // target duration in minutes (for length criterion)
 }
 
 // Result is the decision verdict.
@@ -269,7 +270,11 @@ func (s *Systemone) Decide(ctx context.Context, in Input) (*Result, error) {
 	// same prefix cache (Granite Switch and most open decision models).
 	questions := make(map[string]questionSpec, len(s.Criteria))
 	for _, c := range s.Criteria {
-		instructions, err := s.Prompts.Render(c.PromptName, nil)
+		data := map[string]any{}
+		if in.TargetMinutes != 0 {
+			data["TargetMinutes"] = in.TargetMinutes
+		}
+		instructions, err := s.Prompts.Render(c.PromptName, data)
 		if err != nil {
 			return nil, fmt.Errorf("systemone: %w", err)
 		}

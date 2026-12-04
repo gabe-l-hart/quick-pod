@@ -27,6 +27,11 @@ type Client struct {
 	PlanCheckCalls int
 	// PlanCalls counts the calls to the episode planner.
 	PlanCalls int
+	// PolishShort makes the polish mock return a meaningfully shortened script
+	// to exercise the length-guard fallback.
+	PolishShort bool
+	// PolishCalls counts polish invocations.
+	PolishCalls int
 }
 
 // New constructs a mock that fails the first CriticFailures critic calls (pass=false).
@@ -100,6 +105,35 @@ func (c *Client) Chat(ctx context.Context, msgs []llm.Message, opts llm.ChatOpti
 	// Segment writer: return one segment as plain markdown text
 	if strings.Contains(system, "Write ONE segment") {
 		return &llm.Response{Content: "Welcome to this mock episode, where today we explore the topic thoroughly and look at why it matters for the listener."}, nil
+	}
+
+	// Polish pass: echo the input segments back with minor edits (deterministic).
+	// When PolishShort is set, return a meaningfully shortened version to test
+	// the length guard.
+	if strings.Contains(system, "polishing a draft") || strings.Contains(system, "polish") {
+		c.PolishCalls++
+		if c.PolishShort {
+			// Return a single short segment to trigger the guard.
+			b, _ := json.Marshal(map[string]any{
+				"title": "Mock Episode (polished)",
+				"segments": []map[string]any{
+					{"kind": "intro", "title": "Intro", "text": "Short."},
+				},
+			})
+			return &llm.Response{Content: string(b)}, nil
+		}
+		// Normal polish: return a plausible polished shape.
+		b, _ := json.Marshal(map[string]any{
+			"title": "Mock Episode (polished)",
+			"segments": []map[string]any{
+				{"kind": "intro", "title": "Intro", "text": "Welcome to this mock episode, where today we explore the topic thoroughly and look at why it matters for the listener. Polished for continuity."},
+				{"kind": "body", "title": "Body 1", "text": "In our first idea we unpack the core concept with extra concrete detail and a smooth transition from the intro, preserving all substance."},
+				{"kind": "body", "title": "Body 2", "text": "Building on that, the second idea extends the story without repeating the intro, keeping every fact and example intact."},
+				{"kind": "synthesis", "title": "Synthesis", "text": "Together these ideas show a coherent through-line, with the polished version tying them in one voice."},
+				{"kind": "outro", "title": "Outro", "text": "Thanks for listening to this polished mock episode — we kept everything and only smoothed the edges."},
+			},
+		})
+		return &llm.Response{Content: string(b)}, nil
 	}
 
 	// Critic: return a JSON critique; first CriticFailures calls fail

@@ -104,6 +104,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/episodes/{id}/ws", s.handleAudioWebSocket)
 	s.mux.HandleFunc("GET /api/episodes/{id}/audio/ws", s.handleAudioWebSocket)
 
+	// Voice (preview and per-episode)
+	s.mux.HandleFunc("POST /api/voice/preview", s.handleVoicePreview)
+	s.mux.HandleFunc("GET /api/episodes/{id}/voice", s.handleGetEpisodeVoice)
+
 	// Jobs
 	s.mux.HandleFunc("GET /api/jobs", s.handleListJobs)
 	s.mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
@@ -126,9 +130,12 @@ func (s *Server) routes() {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
-		"status":  "ok",
-		"time":    time.Now().UTC().Format(time.RFC3339),
-		"out_dir": s.outDir,
+		"status":               "ok",
+		"time":                 time.Now().UTC().Format(time.RFC3339),
+		"out_dir":              s.outDir,
+		"default_duration":     s.cfg.Pipeline.TargetMinutes,
+		"max_duration":         s.cfg.Pipeline.MaxTargetMinutes,
+		"words_per_minute":     s.cfg.Pipeline.WordsPerMinute,
 	})
 }
 
@@ -170,12 +177,14 @@ func (s *Server) handleAPIRoot(w http.ResponseWriter, r *http.Request) {
 		"name":    "quick-pod API",
 		"version": "1.0",
 		"endpoints": map[string]string{
-			"POST /api/episodes":              "create episode",
+			"POST /api/episodes":              "create episode (supports JSON or multipart with voice_sample file + voice_sample_text)",
+			"POST /api/voice/preview":         "preview TTS voice: multipart voice_sample + text → audio/wav",
 			"GET /api/episodes":               "list episodes",
 			"GET /api/episodes/{id}":          "episode detail",
 			"GET /api/episodes/{id}/audio":    "stream audio (HTTP Range)",
 			"GET /api/episodes/{id}/stream":   "chunked audio stream",
 			"GET /api/episodes/{id}/ws":       "websocket audio stream",
+			"GET /api/episodes/{id}/voice":    "download voice sample used for episode (if any)",
 			"GET /api/jobs":                   "list jobs",
 			"GET /api/jobs/{id}":              "job status",
 			"GET /health":                     "health check",
@@ -240,11 +249,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// runEpisodeJob executes cli.Run for a job in a goroutine.
+// runEpisodeJob executes the pipeline for a job in a goroutine.
+// It supports per-job voice overrides (uploaded WAV + transcript) that are
+// threaded to the CLI via Options so the render step can pin the voice.
 func (s *Server) runEpisodeJob(job *Job) {
 	go func() {
+		// Ensure temp voice file is cleaned up when the job finishes, whether success or failure.
+		// The pipeline copies the voice sample into the episode dir (voice-sample.wav) so we can
+		// safely remove the temp upload afterwards.
+		defer func() {
+			if job.VoiceSamplePath != "" {
+				s.cleanupVoiceSample(job.VoiceSamplePath)
+			}
+		}()
 		s.jobs.UpdateStatus(job.ID, JobRunning)
-		s.logger.Printf("job %s: starting episode %s topic=%q", job.ID, job.EpisodeID, job.Topic)
+		s.logger.Printf("job %s: starting episode %s topic=%q has_voice=%v", job.ID, job.EpisodeID, job.Topic, job.HasVoiceSample)
 
 		// Build a log-capturing writer.
 		logWriter := &jobLogWriter{jm: s.jobs, jobID: job.ID, logger: s.logger}
@@ -252,21 +271,41 @@ func (s *Server) runEpisodeJob(job *Job) {
 		// Validate update phase.
 		if err := episode.ValidateUpdatePhase(job.Request.UpdatePhase); err != nil {
 			s.jobs.SetError(job.ID, err.Error())
+			// Clean up any voice sample that was uploaded for this job.
+			s.cleanupVoiceSample(job.VoiceSamplePath)
 			return
 		}
 
-		// Build CLI options mirroring the POST body.
+		// Build CLI options mirroring the POST body, including voice override.
+		dur := job.Request.DurationMinutes
+		if dur == 0 {
+			dur = job.Request.TargetMinutes
+		}
+		if dur == 0 {
+			dur = job.Request.Duration
+		}
 		opts := cli.Options{
-			Topic:       job.Request.Topic,
-			Docs:        job.Request.Docs,
-			OutDir:      s.outDir,
-			DryRun:      job.Request.DryRun,
-			Mock:        job.Request.Mock,
-			Force:       job.Request.Force,
-			ForceRender: job.Request.ForceRender,
-			UpdatePhase: job.Request.UpdatePhase,
-			Verbose:     false,
-			Stdout:      logWriter,
+			Topic:           job.Request.Topic,
+			Docs:            job.Request.Docs,
+			OutDir:          s.outDir,
+			DryRun:          job.Request.DryRun,
+			Mock:            job.Request.Mock,
+			Force:           job.Request.Force,
+			ForceRender:     job.Request.ForceRender,
+			UpdatePhase:     job.Request.UpdatePhase,
+			VoiceSamplePath: job.VoiceSamplePath,
+			VoiceSampleText: job.VoiceSampleText,
+			DurationMinutes: dur,
+			Verbose:         false,
+			Stdout:          logWriter,
+		}
+		// Fallback: if VoiceSampleText was supplied via Request alias but not via job field, use it.
+		if opts.VoiceSampleText == "" {
+			if job.Request.VoiceSampleText != "" {
+				opts.VoiceSampleText = job.Request.VoiceSampleText
+			} else if job.Request.SpeakerRefText != "" {
+				opts.VoiceSampleText = job.Request.SpeakerRefText
+			}
 		}
 		// If config path was provided, ensure CLI reloads it; otherwise CLI
 		// will discover via home search. We override by setting env? Instead
@@ -275,7 +314,14 @@ func (s *Server) runEpisodeJob(job *Job) {
 		// will reload config from disk. To support mock jobs without a config
 		// file on disk, we handle mock specially.
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		// Job timeout must comfortably exceed the pipeline time_budget (default
+		// 10m) plus TTS rendering (large episodes: 4165 words ~ 28 min audio,
+		// ~80 chunks at batch 4 can take 10-15 min). 30m was too tight and
+		// produced "context deadline exceeded" on chunk 72 of a 27-min episode.
+		// 60m gives headroom for slow hardware or long episodes while still
+		// bounding runaway jobs. It is intentionally longer than the HTTP
+		// server's WriteTimeout – the handler already returned 202.
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 		defer cancel()
 
 		// For mock jobs, we can bypass config file requirement; cli.Run

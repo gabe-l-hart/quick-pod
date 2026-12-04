@@ -31,6 +31,7 @@ var critiqueSchema = map[string]any{
 func CritiqueScript(ctx context.Context, llmClient LLM, registry *prompts.Registry, topic, summary string, script *Script, cfg pipelineConfig, passThreshold float64) (*Critique, error) {
 	system, err := registry.Render(prompts.CriticSystem, map[string]any{
 		"PassThreshold": passThreshold,
+		"TargetMinutes": cfg.TargetMinutes,
 	})
 	if err != nil {
 		return nil, err

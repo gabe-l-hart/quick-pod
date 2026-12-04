@@ -29,6 +29,8 @@ const (
 	ScriptPlanCheckUser     = "script.plan_check.user"
 	ScriptSegmentSystem     = "script.segment.system"
 	ScriptSegmentUser       = "script.segment.user"
+	ScriptPolishSystem      = "script.polish.system"
+	ScriptPolishUser        = "script.polish.user"
 	CriticSystem            = "critic.system"
 	CriticUser              = "critic.user"
 	DecisionTopicFit        = "decision.topic_fit"
@@ -80,7 +82,7 @@ system-prompt format. Cite [n] inline.`,
 	SummarizeSystem: `You are a summarizer for a podcast producer.
 
 Condense a research brief into a tight summary that preserves every key fact,
-source attribution and quote that would matter for a 15-20 minute episode.
+source attribution and quote that would matter for a podcast episode{{if .TargetMinutes}} (target ~{{.TargetMinutes}} minutes){{end}}.
 No fluff, no headers. Keep inline citations ([n]).`,
 
 	SummarizeUser: `Research brief:
@@ -144,7 +146,7 @@ Look for duplication between these segments. Reply with the JSON object only.`,
 
 	ScriptSegmentSystem: `You are a podcast writer.
 
-Write ONE segment of a 15-20 minute spoken-word podcast episode about the given
+Write ONE segment of a spoken-word podcast episode{{if .TargetMinutes}} (target ~{{.TargetMinutes}} minutes total){{end}} about the given
 topic. You are NOT writing the whole episode.
 
 Rules:
@@ -186,7 +188,7 @@ in each dimension:
 - topic_fit: how well the script addresses the user's topic
 - accuracy: grounded in the brief and documents; penalize invented or unsupported facts
 - coverage: does it cover the key findings, not just one aspect
-- length: 15-20 minutes at the given words-per-minute — penalize badly over or under
+- length: {{if .TargetMinutes}}{{.TargetMinutes}} minutes{{else}}the target duration{{end}} at the given words-per-minute — penalize badly over or under
 - engagement: would a listener follow and stay with it
 
 Overall score is the weighted average of the five (fit 0.25, accuracy 0.3, coverage 0.2, length 0.15, engagement 0.1).
@@ -214,11 +216,32 @@ Score the script per the system prompt.`,
 
 	DecisionCoverage: `Does the draft podcast script cover the key findings of the research brief? Fully meets means the key findings are covered, not just one aspect; fails means most key findings are missing.`,
 
-	DecisionLength: `Is the draft podcast script in the 15-20 minute range at the given words-per-minute? Fully meets means it lands in the target range; fails means it is badly over or under.`,
+	DecisionLength: `Is the draft podcast script in the target duration range{{if .TargetMinutes}} (~{{.TargetMinutes}} minutes){{end}} at the given words-per-minute? Fully meets means it lands in the target range; fails means it is badly over or under.`,
 
 	DecisionEngagement: `Would a listener follow and stay with the draft podcast script? Fully meets means a listener would follow and stay engaged throughout; fails means a listener would disengage or lose the thread.`,
 
 	DecisionPlanDuplication: `Is the planned episode free of duplication between segments? Fully meets means every segment has a distinct job — no two segments cover the same ground; fails means one or more segments cover the same ground as another segment.`,
+
+	ScriptPolishSystem: `You are a podcast editor polishing a draft episode.
+
+You have the full draft as ordered segments (intro → bodies → synthesis → outro).
+Your job is ONLY to rewrite for segment continuity and remove noise. You must not
+shorten the episode in any significant way.
+
+Hard rules:
+- PRESERVE LENGTH: the polished script MUST be at least {{.MinRatioPercent}}% of the original word count (original ~{{.OriginalWords}} words → need at least {{.MinWords}} words). Do not summarize, do not cut anecdotes, examples, technical detail, or closing thoughts. It is better to leave a slightly awkward transition than to delete content.
+- PRESERVE FACTS: do not invent new facts, statistics, quotes, numbers, names, or sources. Only rephrase what is already there.
+- REMOVE NOISE: strip echoed instruction fragments (e.g. "as plain paragraphs", "Do not wrap your output in code fences", "Here is the ... segment"), code fences, markdown headings/bullet points, bracketed stage directions, and repeated welcome/intro openers that appear at the start of every body segment.
+- FIX CONTINUITY: smooth abrupt jumps between segments, deduplicate sentences that restate the previous segment's closing, ensure pronouns and narrative progression flow, unify narrator voice. Keep each segment in its register (intro welcomes, body develops, synthesis ties together, outro closes) — do not narrate the structure to the audience.
+- STYLE: short spoken sentences, warm open delivery. No markdown, no bullet points, no emoji, no headings. Plain paragraphs per segment.
+- If you cannot preserve length for a segment, return its original text verbatim for that segment.`,
+
+	ScriptPolishUser: `Topic: {{.Topic}}
+
+Original script (~{{.OriginalWords}} words, must stay >= {{.MinWords}} words to preserve length). Segments in order:
+{{.ScriptWithMarkers}}
+
+Rewrite each segment's text for continuity and noise removal, preserving all substantive content and length. Return JSON matching the required schema (title + segments with kind/title/text).`,
 }
 
 // Registry renders the centralized prompts.
@@ -277,7 +300,7 @@ func New(overrides map[string]string, files map[string]string) (*Registry, error
 // Names is the list of known prompt names (stable order).
 func (r *Registry) Names() []string {
 	names := make([]string, 0, len(r.tmpl))
-	for _, n := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptPlanSystem, ScriptPlanUser, ScriptPlanCheckSystem, ScriptPlanCheckUser, ScriptSegmentSystem, ScriptSegmentUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement, DecisionPlanDuplication} {
+	for _, n := range []string{ResearchSystem, ResearchUser, SummarizeSystem, SummarizeUser, ScriptPlanSystem, ScriptPlanUser, ScriptPlanCheckSystem, ScriptPlanCheckUser, ScriptSegmentSystem, ScriptSegmentUser, ScriptPolishSystem, ScriptPolishUser, CriticSystem, CriticUser, DecisionTopicFit, DecisionAccuracy, DecisionCoverage, DecisionLength, DecisionEngagement, DecisionPlanDuplication} {
 		names = append(names, n)
 	}
 	return names

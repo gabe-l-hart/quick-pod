@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gabe-l-hart/podcasts/internal/artifacts"
@@ -41,13 +42,23 @@ type Options struct {
 	UpdatePhase string // --update <phase>: research | script | render
 	Verbose     bool
 	Version     bool
+	Polish      bool // --polish: force enable final polish pass (overrides pipeline.polish.enabled)
 	Stdout      io.Writer
+	// DurationMinutes overrides pipeline.target_minutes for this run (per-job).
+	// 0 means use the config default. Must be within [1, pipeline.max_target_minutes].
+	DurationMinutes int
+	// VoiceSamplePath is an optional override for tts.speaker_ref – a path to a short
+	// reference clip (WAV/MP3, <=30s) used to clone one consistent voice. When set it
+	// takes precedence over cfg.TTS.SpeakerRef. The file is copied into the episode
+	// directory as voice-sample.wav for provenance.
+	VoiceSamplePath string
+	// VoiceSampleText is the transcript of VoiceSamplePath, passed as speaker_ref_text
+	// for ICL mode (optional).
+	VoiceSampleText string
 }
 
 // Run executes the full flow.
 func Run(ctx context.Context, opts Options, stdout io.Writer) error {
-	logf := func(format string, args ...any) { fmt.Fprintf(stdout, format+"\n", args...) }
-
 	if opts.Version {
 		fmt.Fprintln(stdout, "podcast dev (no version baked in)")
 		return nil
@@ -66,6 +77,48 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 	cfg, err := loadConfig(opts)
 	if err != nil {
 		return err
+	}
+	return RunWithConfig(ctx, cfg, opts, stdout)
+}
+
+// RunWithConfig executes the full flow with an already-loaded config.
+// It is the entry point used by the server when a per-request voice override
+// is needed (the server builds a config copy with the uploaded voice sample
+// and passes it here). The CLI's Run loads the config and then delegates here.
+func RunWithConfig(ctx context.Context, cfg *config.Config, opts Options, stdout io.Writer) error {
+	logf := func(format string, args ...any) { fmt.Fprintf(stdout, format+"\n", args...) }
+
+	// Make a per-run copy so we don't mutate the caller's config (important when the server
+	// reuses s.cfg across concurrent jobs).
+	cfgCopy := *cfg
+	cfg = &cfgCopy
+	if opts.DurationMinutes != 0 {
+		if err := cfg.ValidateDuration(opts.DurationMinutes); err != nil {
+			return err
+		}
+		origTarget := cfg.Pipeline.TargetMinutes
+		cfg.Pipeline.TargetMinutes = opts.DurationMinutes
+		logf("duration: %d min (overridden from %d min default; %d wpm → ~%d words)", cfg.Pipeline.TargetMinutes, origTarget, cfg.Pipeline.WordsPerMinute, cfg.WordBudget())
+	}
+	if opts.Polish {
+		cfg.Pipeline.Polish.Enabled = true
+		if cfg.Pipeline.Polish.MinRatio == 0 {
+			cfg.Pipeline.Polish.MinRatio = 0.95
+		}
+		logf("polish: enabled via --polish flag (min_ratio=%.2f)", cfg.Pipeline.Polish.MinRatio)
+	}
+	// Apply per-run voice override if provided (API upload or --voice flag).
+	// This takes precedence over cfg.TTS.SpeakerRef from the config file.
+	if opts.VoiceSamplePath != "" {
+		if _, err := os.Stat(opts.VoiceSamplePath); err != nil {
+			return fmt.Errorf("voice sample: %w", err)
+		}
+		cfg.TTS.SpeakerRef = opts.VoiceSamplePath
+		cfg.TTS.SpeakerRefText = opts.VoiceSampleText
+		logf("voice: using per-request sample %s (%s)", opts.VoiceSamplePath, formatBytes(fileSize(opts.VoiceSamplePath)))
+		if opts.VoiceSampleText != "" {
+			logf("voice: transcript %q", opts.VoiceSampleText)
+		}
 	}
 
 	// Resolve output/episode identity early for conflict detection.
@@ -192,6 +245,44 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("pipeline.time_budget: %w", err)
 	}
+	// Ensure episode directory exists early so checkpoints can be written
+	// even if the pipeline fails mid-way. This leaves a trail for
+	// diagnosis instead of an empty out directory.
+	if err := os.MkdirAll(episodeDir, 0o755); err != nil {
+		return fmt.Errorf("create episode dir: %w", err)
+	}
+
+	// checkpoint helper: writes whatever progress is available to episodeDir.
+	// It is safe to call concurrently with the pipeline loop (the loop is
+	// sequential, but we guard with a mutex for future-proofing).
+	var checkpointMu sync.Mutex
+	var lastCheckpointResult *pipeline.Result
+	checkpoint := func(res *pipeline.Result, status, errMsg string) {
+		checkpointMu.Lock()
+		defer checkpointMu.Unlock()
+		if res != nil {
+			lastCheckpointResult = res
+		} else if lastCheckpointResult != nil {
+			res = lastCheckpointResult
+		}
+		optsCP := artifacts.Options{
+			Topic:      opts.Topic,
+			Slug:       slug,
+			EpisodeID:  episodeID,
+			PromptHash: promptHash,
+			Result:     res,
+			Config:     cfg,
+			DocsCount:  len(docs),
+			Status:     status,
+			Error:      errMsg,
+		}
+		if _, cpErr := artifacts.Checkpoint(episodeDir, optsCP); cpErr != nil {
+			logf("checkpoint: failed to save %s progress: %v", status, cpErr)
+		} else if status != "" {
+			logf("checkpoint: saved %s progress to %s", status, episodeDir)
+		}
+	}
+
 	runner := &pipeline.Runner{
 		Cfg:        cfg,
 		Prompts:    promptsReg,
@@ -202,6 +293,9 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		Research:   agent,
 		TimeBudget: timeBudget,
 		Logf:       func(format string, args ...any) { logf(format, args...) },
+		OnProgress: func(res *pipeline.Result) {
+			checkpoint(res, "in_progress", "")
+		},
 	}
 
 	var result *pipeline.Result
@@ -212,12 +306,15 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		// Normal full run
 		result, err = runner.Run(ctx)
 		if err != nil {
+			// Save failed checkpoint so the error leaves a trail.
+			checkpoint(result, "failed", err.Error())
 			return err
 		}
 	case "research":
 		logf("phase update: re-running research, script and render (from scratch)")
 		result, err = runner.Run(ctx)
 		if err != nil {
+			checkpoint(result, "failed", err.Error())
 			return err
 		}
 	case "script":
@@ -235,11 +332,17 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		// Need summary for writer. Use stored text.
 		summary, sumErr := runner.Summarize(ctx, prevBrief.Text)
 		if sumErr != nil {
+			checkpoint(&pipeline.Result{Brief: prevBrief}, "failed", fmt.Sprintf("update script summarize: %v", sumErr))
 			return fmt.Errorf("update script: summarize: %w", sumErr)
 		}
 		// Update runner's research topic to match loaded brief's topic if needed
 		result, err = runner.DoScriptLoop(ctx, prevBrief, summary)
 		if err != nil {
+			checkpoint(result, "failed", err.Error())
+			// Also checkpoint the attempted state if result is nil but we have prior research
+			if result == nil {
+				checkpoint(&pipeline.Result{Brief: prevBrief, Summary: summary}, "failed", err.Error())
+			}
 			return err
 		}
 	case "render":
@@ -312,7 +415,26 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		}
 	}
 
+	// Persist voice sample for provenance when an override was used (even for dry-run/mock, so the
+	// episode dir records which voice was requested). We copy the temp upload into the episode
+	// dir as voice-sample.wav and use that path for meta.json; the temp file is cleaned up by the
+	// server after this run returns.
+	voiceRefForMeta := cfg.TTS.SpeakerRef
+	if opts.VoiceSamplePath != "" && fileExists(opts.VoiceSamplePath) {
+		if persisted, err := copyVoiceSampleToEpisode(episodeDir, opts.VoiceSamplePath, logf); err != nil {
+			logf("voice: failed to persist sample: %v", err)
+		} else {
+			voiceRefForMeta = persisted
+		}
+	}
+
 	// ---- artifacts ----
+	finalStatus := "completed"
+	finalError := ""
+	if audioErr != nil {
+		finalStatus = "failed"
+		finalError = audioErr.Error()
+	}
 	written, err := artifacts.Write(episodeDir, artifacts.Options{
 		Topic:           opts.Topic,
 		Slug:            slug,
@@ -325,8 +447,10 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		AudioFormat:     audioFormat,
 		AudioChunks:     audioChunks,
 		AudioSeconds:    audioSeconds,
-		AudioSpeakerRef: cfg.TTS.SpeakerRef,
+		AudioSpeakerRef: voiceRefForMeta,
 		RenderedAudio:   rendered,
+		Status:          finalStatus,
+		Error:           finalError,
 	})
 	if err != nil {
 		return fmt.Errorf("artifacts: %w", err)
@@ -362,6 +486,45 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) error {
 		return fmt.Errorf("episode did not reach PASS after %d iterations (see %s)", len(result.Iterations), episodeDir)
 	}
 	return nil
+}
+
+func fileSize(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
+}
+
+func formatBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	if n < 1024*1024 {
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+}
+
+func copyVoiceSampleToEpisode(episodeDir, srcPath string, logf func(string, ...any)) (string, error) {
+	if err := os.MkdirAll(episodeDir, 0o755); err != nil {
+		return "", err
+	}
+	ext := filepath.Ext(srcPath)
+	if ext == "" {
+		ext = ".wav"
+	}
+	dst := filepath.Join(episodeDir, "voice-sample"+ext)
+	// Also keep a .wav alias for backwards compat if original was not wav
+	srcData, err := os.ReadFile(srcPath)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dst, srcData, 0o644); err != nil {
+		return "", err
+	}
+	logf("voice: persisted sample to %s", dst)
+	return dst, nil
 }
 
 func loadConfig(opts Options) (*config.Config, error) {
@@ -450,7 +613,15 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 		return "", "", 0, 0, fmt.Errorf("script has no segments")
 	}
 
-	client := tts.New(cfg.TTS.BaseURL, cfg.TTS.APIKey, cfg.TTS.Model, cfg.TTS.Voice, cfg.TTS.Format, cfg.TTS.Speed, verbose)
+	// Honor per-request TTS timeout from config (default 10m). This is the
+	// HTTP client timeout for each chunk; it is distinct from the overall job
+	// context deadline. A generous default avoids spurious failures on slow
+	// local hardware or long episodes.
+	ttsTimeout := cfg.TTS.Timeout
+	if ttsTimeout == "" {
+		ttsTimeout = "10m"
+	}
+	client := tts.NewWithTimeout(cfg.TTS.BaseURL, cfg.TTS.APIKey, cfg.TTS.Model, cfg.TTS.Voice, cfg.TTS.Format, cfg.TTS.Speed, ttsTimeout, verbose)
 
 	if cfg.TTS.SpeakerRef != "" {
 		refBytes, err := os.ReadFile(cfg.TTS.SpeakerRef)
@@ -461,7 +632,7 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 		client.SpeakerRefText = cfg.TTS.SpeakerRefText
 		logf("tts: using speaker reference %s (%d bytes)", cfg.TTS.SpeakerRef, len(refBytes))
 	} else {
-		logf("tts: no speaker reference configured (tts.speaker_ref) — chunks will be rendered with a different voice each time")
+		logf("tts: no speaker reference configured (tts.speaker_ref) — will clone voice from first chunk for subsequent chunks")
 	}
 
 	if err := os.MkdirAll(episodeDir, 0o755); err != nil {
@@ -480,25 +651,91 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 	if maxChars <= 0 {
 		maxChars = tts.DefaultMaxChars
 	}
+	batchSize := cfg.TTS.BatchSize
+	if batchSize <= 0 {
+		batchSize = tts.DefaultBatchSize
+	}
 
 	var queue []string
 	for _, seg := range script.Segments {
 		queue = append(queue, tts.Chunks(seg.Text, maxChars)...)
 	}
 
-	parts := make([][]byte, 0, len(queue))
-	for i, chunk := range queue {
+	if len(queue) == 0 {
+		return "", "", 0, 0, fmt.Errorf("no TTS chunks")
+	}
+
+	// Self-clone handling (a): when no speaker_ref is configured the first
+	// chunk is rendered without a reference and its audio is used as the
+	// reference for all subsequent chunks. That first request must happen in
+	// isolation — it cannot be batched with others, otherwise the batched
+	// requests would race to set or miss the reference voice, producing a
+	// voice swap. We render it synchronously, capture its audio, then batch
+	// the remainder with a fixed concurrency limit (b) given by batchSize.
+	useSelfClone := cfg.TTS.SpeakerRef == ""
+	var parts [][]byte
+
+	if useSelfClone {
+		// Isolated first chunk.
+		first := queue[0]
 		if ctx.Err() != nil {
 			return "", "", 0, 0, ctx.Err()
 		}
-		logf("tts: chunk %d/%d (%d chars)", i+1, len(queue), len(chunk))
-		audioBytes, err := synthVerified(ctx, client, chunk, wpm, format, 0, logf)
+		logf("tts: chunk 1/%d (%d chars) [isolated for self-clone]", len(queue), len(first))
+		// Ensure no stale reference is sent for the seed render.
+		client.SpeakerRef = nil
+		client.SpeakerRefText = ""
+		audioBytes, err := synthVerified(ctx, client, first, wpm, format, 0, logf)
 		if err != nil {
-			return "", "", 0, 0, fmt.Errorf("chunk %d: %w", i+1, err)
+			return "", "", 0, 0, fmt.Errorf("chunk 1: %w", err)
 		}
 		parts = append(parts, audioBytes)
+		selfCloneRef := make([]byte, len(audioBytes))
+		copy(selfCloneRef, audioBytes)
+		selfCloneText := first
+		if len(queue) > 1 {
+			logf("tts: captured first chunk as speaker reference (%d bytes) for self-cloning", len(selfCloneRef))
+		}
+		if len(queue) == 1 {
+			// Single chunk — nothing to batch.
+			goto merge
+		}
+		// Seed the clone for all parallel workers. We set it on the base
+		// client and each worker will Clone() it, so no concurrent mutation
+		// occurs after this point (hadRef == true for all remaining calls).
+		client.SpeakerRef = selfCloneRef
+		client.SpeakerRefText = selfCloneText
+		// Parallelize the remaining chunks.
+		remaining := queue[1:]
+		remParts, err := synthesizeParallel(ctx, client, remaining, wpm, format, batchSize, len(queue), 1, logf)
+		if err != nil {
+			return "", "", 0, 0, err
+		}
+		parts = append(parts, remParts...)
+	} else {
+		// No self-clone needed — all chunks can be batched from the start.
+		if len(queue) == 1 {
+			// Single chunk still benefits from the unified path but we can
+			// avoid parallel overhead.
+			if ctx.Err() != nil {
+				return "", "", 0, 0, ctx.Err()
+			}
+			logf("tts: chunk 1/1 (%d chars)", len(queue[0]))
+			audioBytes, err := synthVerified(ctx, client, queue[0], wpm, format, 0, logf)
+			if err != nil {
+				return "", "", 0, 0, fmt.Errorf("chunk 1: %w", err)
+			}
+			parts = append(parts, audioBytes)
+		} else {
+			var err error
+			parts, err = synthesizeParallel(ctx, client, queue, wpm, format, batchSize, len(queue), 0, logf)
+			if err != nil {
+				return "", "", 0, 0, err
+			}
+		}
 	}
 
+merge:
 	outPath := filepath.Join(episodeDir, "audio."+format)
 	if format != "wav" {
 		return "", "", 0, 0, fmt.Errorf("format %q requires ffmpeg-based assembly (not yet implemented; use wav)", format)
@@ -518,6 +755,94 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 	return outPath, format, len(parts), seconds, nil
 }
 
+// synthesizeParallel renders chunks with bounded concurrency (batchSize).
+// It preserves order: results[i] corresponds to chunks[i]. Each worker
+// clones the base client so that SpeakerRef reads are not racy — the base
+// client's SpeakerRef is immutable after the self-clone isolation phase.
+// logf is called under a mutex so concurrent workers do not interleave log
+// lines. Cancellation via ctx (or first error) stops remaining workers.
+func synthesizeParallel(ctx context.Context, baseClient *tts.Client, chunks []string, wpm int, format string, batchSize int, total int, offset int, logf func(string, ...any)) ([][]byte, error) {
+	if len(chunks) == 0 {
+		return nil, nil
+	}
+	if batchSize <= 0 {
+		batchSize = tts.DefaultBatchSize
+	}
+	if batchSize > len(chunks) {
+		batchSize = len(chunks)
+	}
+
+	results := make([][]byte, len(chunks))
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	sem := make(chan struct{}, batchSize)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	var logMu sync.Mutex
+
+	safeLogf := func(f string, a ...any) {
+		if logf == nil {
+			return
+		}
+		logMu.Lock()
+		logf(f, a...)
+		logMu.Unlock()
+	}
+	// Inner log for synthVerified truncation messages — also synchronized.
+	safeInnerLogf := func(f string, a ...any) {
+		safeLogf(f, a...)
+	}
+
+	for i, chunk := range chunks {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, text string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			if ctx.Err() != nil {
+				return
+			}
+			globalIdx := offset + idx + 1
+			safeLogf("tts: chunk %d/%d (%d chars)", globalIdx, total, len(text))
+
+			// Clone the client per goroutine to avoid concurrent map/slice header
+			// races on SpeakerRef. The clone's SpeakerRef is a copy of the
+			// already-set reference (or nil), and hadRef will be true for all
+			// parallel calls so no mutation occurs.
+			client := baseClient.Clone()
+			data, err := synthVerified(ctx, client, text, wpm, format, 0, safeInnerLogf)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("chunk %d: %w", globalIdx, err)
+					cancel()
+				}
+				return
+			}
+			if firstErr == nil {
+				results[idx] = data
+			}
+		}(i, chunk)
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return results, nil
+}
+
 // synthVerified renders text via the TTS endpoint and checks that the returned
 // audio spans the expected speech duration. Some providers (notably the local
 // Qwen3-TTS model served by llama.cpp) silently cap the rendered audio at
@@ -526,7 +851,7 @@ func renderAudio(ctx context.Context, cfg *config.Config, script *pipeline.Scrip
 // what the text should produce, the chunk is split and re-rendered at half
 // size, recursively.
 func synthVerified(ctx context.Context, client *tts.Client, text string, wpm int, format string, depth int, logf func(string, ...any)) ([]byte, error) {
-	audioBytes, err := synthWithRetry(ctx, client, text)
+	audioBytes, err := synthWithRetry(ctx, client, text, logf)
 	if err != nil {
 		return nil, err
 	}
@@ -575,24 +900,96 @@ func maxInt(a, b int) int {
 	return b
 }
 
-func synthWithRetry(ctx context.Context, client *tts.Client, text string) ([]byte, error) {
+func synthWithRetry(ctx context.Context, client *tts.Client, text string, logf func(string, ...any)) ([]byte, error) {
+	// Retry semantics are critical for long episodes (70+ chunks). A single
+	// transient timeout or 500 from the TTS server must not fail the entire
+	// 30-minute job. We retry up to synthMaxAttempts with exponential
+	// backoff, but abort immediately for non-retriable client errors (400,
+	// empty text) and when the parent context is already done.
+	const synthMaxAttempts = 5
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < synthMaxAttempts; attempt++ {
 		if attempt > 0 {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+				backoff := 250 * time.Millisecond * time.Duration(1<<uint(attempt-1))
+			if backoff > 8*time.Second {
+				backoff = 8 * time.Second
+			}
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(time.Duration(attempt) * time.Second):
+			case <-time.After(backoff):
 			}
 		}
-		audioBytes, err := client.Synthesize(ctx, text)
-		if err != nil {
-			lastErr = err
-			continue
+		// Per-attempt deadline: cap each synthesize at 3 minutes if the parent
+		// has no deadline or a very distant one, so a stuck request does not
+		// permanently block the parallel pool. If the parent deadline is sooner,
+		// we honour it.
+		attemptCtx := ctx
+		var attemptCancel context.CancelFunc
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := time.Until(deadline)
+			if remaining > 3*time.Minute {
+				attemptCtx, attemptCancel = context.WithTimeout(ctx, 3*time.Minute)
+			}
+		} else {
+			attemptCtx, attemptCancel = context.WithTimeout(ctx, 5*time.Minute)
 		}
-		return audioBytes, nil
+		audioBytes, err := client.Synthesize(attemptCtx, text)
+		if attemptCancel != nil {
+			attemptCancel()
+		}
+		if err == nil {
+			return audioBytes, nil
+		}
+		lastErr = err
+		if !isRetriableTTSError(err) {
+			return nil, err
+		}
+		if logf != nil && attempt+1 < synthMaxAttempts {
+			backoff := 250 * time.Millisecond * time.Duration(1<<uint(attempt))
+			if backoff > 8*time.Second {
+				backoff = 8 * time.Second
+			}
+			logf("tts: retry %d/%d for chunk (%d chars) after error: %v (backoff %v)", attempt+1, synthMaxAttempts-1, len(text), err, backoff)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 	}
 	return nil, lastErr
+}
+
+// isRetriableTTSError returns true for transient TTS failures that are worth
+// retrying. We retry context deadline exceeded (server overload), network
+// errors, and 5xx/429. We do not retry 400-level client errors or empty text.
+func isRetriableTTSError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	// Non-retriable: bad request, empty inputs.
+	if strings.Contains(s, "HTTP 400") || strings.Contains(s, "HTTP 401") || strings.Contains(s, "HTTP 403") || strings.Contains(s, "HTTP 404") {
+		return false
+	}
+	if strings.Contains(s, "empty text") || strings.Contains(s, "base_url is empty") {
+		return false
+	}
+	// Retriable: deadline, timeout, 5xx, 429, network failures, context.
+	if strings.Contains(s, "context deadline exceeded") || strings.Contains(s, "context canceled") {
+		return true
+	}
+	if strings.Contains(s, "HTTP 429") || strings.Contains(s, "HTTP 5") {
+		return true
+	}
+	// Default to retriable for timeouts and unknown transient errors.
+	if strings.Contains(s, "timeout") || strings.Contains(s, "connection") || strings.Contains(s, " EOF") {
+		return true
+	}
+	// For safety, retry anything that looks like a server error.
+	return true
 }
 
 func shortURL(u string) string {
