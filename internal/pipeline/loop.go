@@ -44,6 +44,10 @@ type Runner struct {
 	TimeBudget time.Duration
 	// Logf receives progress messages (may be nil).
 	Logf func(format string, args ...any)
+	// OnProgress is called after each meaningful step with the current Result.
+	// It is used to checkpoint progress so a failed run leaves a trail.
+	// Errors from the callback are ignored; it must not block the pipeline.
+	OnProgress func(*Result)
 }
 
 func (r *Runner) log(format string, args ...any) {
@@ -52,12 +56,32 @@ func (r *Runner) log(format string, args ...any) {
 	}
 }
 
+func (r *Runner) safeProgress(res *Result) {
+	if r.OnProgress == nil || res == nil {
+		return
+	}
+	// Recover from panics in the callback so a checkpoint failure doesn't
+	// kill the pipeline. The callback is expected to handle its own errors.
+	defer func() { _ = recover() }()
+	r.OnProgress(res)
+}
+
 // Run executes research → write → critique → decision until the verdict is a pass
 // or the iteration cap is reached.
 func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	brief, summary, err := r.DoResearch(ctx)
 	if err != nil {
+		// Even on research/summarize failure, checkpoint what we have so the
+		// failure leaves a trail. If brief is available, include it.
+		if brief != nil && r.OnProgress != nil {
+			// Best-effort checkpoint with partial research.
+			r.OnProgress(&Result{Brief: brief, Summary: summary})
+		}
 		return nil, err
+	}
+	// Checkpoint after successful research before entering the loop.
+	if r.OnProgress != nil {
+		r.OnProgress(&Result{Brief: brief, Summary: summary})
 	}
 	return r.DoScriptLoop(ctx, brief, summary)
 }
@@ -84,11 +108,17 @@ func (r *Runner) DoResearch(ctx context.Context) (*research.Brief, string, error
 		return nil, "", fmt.Errorf("research: %w", err)
 	}
 	r.log("research: done (%d sources, %d failures)", len(brief.Sources), len(brief.Failures))
+	// Checkpoint partial research immediately so a summarize failure still
+	// leaves research.md behind.
+	if r.OnProgress != nil {
+		r.safeProgress(&Result{Brief: brief, Summary: ""})
+	}
 
 	// 2. Summarize the brief for the writer
 	summary, err := r.Summarize(ctx, brief.Text)
 	if err != nil {
-		return nil, "", fmt.Errorf("summarize: %w", err)
+		// Return brief even on summarize failure so the caller can checkpoint.
+		return brief, "", fmt.Errorf("summarize: %w", err)
 	}
 	return brief, summary, nil
 }
@@ -117,8 +147,10 @@ func (r *Runner) DoScriptLoop(ctx context.Context, brief *research.Brief, summar
 		issues = nil
 		select {
 		case <-ctx.Done():
+			r.safeProgress(&Result{Brief: brief, Summary: summary, Iterations: iterations, Script: lastScript, Critique: lastCritique, Decision: lastDecision})
 			return nil, ctx.Err()
 		case <-time.After(r.TimeBudget):
+			r.safeProgress(&Result{Brief: brief, Summary: summary, Iterations: iterations, Script: lastScript, Critique: lastCritique, Decision: lastDecision})
 			return nil, fmt.Errorf("time budget exhausted at iteration %d", iter)
 		default:
 		}
@@ -126,6 +158,7 @@ func (r *Runner) DoScriptLoop(ctx context.Context, brief *research.Brief, summar
 		r.log("iteration %d/%d: writing script", iter, cfg.Pipeline.MaxIterations)
 		script, err := WriteScript(ctx, r.Primary, r.planChecker(), r.Prompts, r.Research.Topic, summary, r.Docs, issues, pc)
 		if err != nil {
+			r.safeProgress(&Result{Brief: brief, Summary: summary, Iterations: iterations, Script: lastScript, Critique: lastCritique, Decision: lastDecision})
 			return nil, fmt.Errorf("iteration %d: %w", iter, err)
 		}
 		r.log("iteration %d: script ready (%d words)", iter, script.TotalWords())
@@ -149,12 +182,15 @@ func (r *Runner) DoScriptLoop(ctx context.Context, brief *research.Brief, summar
 		r.log("iteration %d: critiquing", iter)
 		critique, err := CritiqueScript(ctx, r.Critic, r.Prompts, r.Research.Topic, summary, script, pc, cfg.Pipeline.PassThreshold)
 		if err != nil {
+			// We have a script but no critique — still checkpoint the script as progress
+			r.safeProgress(&Result{Brief: brief, Summary: summary, Iterations: iterations, Script: script, Critique: lastCritique, Decision: lastDecision})
 			return nil, fmt.Errorf("iteration %d: %w", iter, err)
 		}
 		r.log("iteration %d: critique done (score=%.2f pass=%v)", iter, critique.Score, critique.Pass)
 
 		verdict, err := r.decide(ctx, script, critique)
 		if err != nil {
+			r.safeProgress(&Result{Brief: brief, Summary: summary, Iterations: iterations, Script: script, Critique: critique, Decision: lastDecision})
 			return nil, fmt.Errorf("iteration %d: %w", iter, err)
 		}
 
@@ -179,6 +215,16 @@ func (r *Runner) DoScriptLoop(ctx context.Context, brief *research.Brief, summar
 		it := Iteration{N: iter, Script: script, Critique: critique, Decision: verdict}
 		iterations = append(iterations, it)
 		lastScript, lastCritique, lastDecision = script, critique, verdict
+		// Checkpoint after every iteration so a crash or error mid-loop leaves
+		// behind up to this point.
+		r.safeProgress(&Result{
+			Script:     lastScript,
+			Critique:   lastCritique,
+			Decision:   lastDecision,
+			Brief:      brief,
+			Summary:    summary,
+			Iterations: append([]Iteration(nil), iterations...),
+		})
 
 		if verdict.Pass {
 			r.log("iteration %d: verdict = PASS", iter)

@@ -245,6 +245,44 @@ func RunWithConfig(ctx context.Context, cfg *config.Config, opts Options, stdout
 	if err != nil {
 		return fmt.Errorf("pipeline.time_budget: %w", err)
 	}
+	// Ensure episode directory exists early so checkpoints can be written
+	// even if the pipeline fails mid-way. This leaves a trail for
+	// diagnosis instead of an empty out directory.
+	if err := os.MkdirAll(episodeDir, 0o755); err != nil {
+		return fmt.Errorf("create episode dir: %w", err)
+	}
+
+	// checkpoint helper: writes whatever progress is available to episodeDir.
+	// It is safe to call concurrently with the pipeline loop (the loop is
+	// sequential, but we guard with a mutex for future-proofing).
+	var checkpointMu sync.Mutex
+	var lastCheckpointResult *pipeline.Result
+	checkpoint := func(res *pipeline.Result, status, errMsg string) {
+		checkpointMu.Lock()
+		defer checkpointMu.Unlock()
+		if res != nil {
+			lastCheckpointResult = res
+		} else if lastCheckpointResult != nil {
+			res = lastCheckpointResult
+		}
+		optsCP := artifacts.Options{
+			Topic:      opts.Topic,
+			Slug:       slug,
+			EpisodeID:  episodeID,
+			PromptHash: promptHash,
+			Result:     res,
+			Config:     cfg,
+			DocsCount:  len(docs),
+			Status:     status,
+			Error:      errMsg,
+		}
+		if _, cpErr := artifacts.Checkpoint(episodeDir, optsCP); cpErr != nil {
+			logf("checkpoint: failed to save %s progress: %v", status, cpErr)
+		} else if status != "" {
+			logf("checkpoint: saved %s progress to %s", status, episodeDir)
+		}
+	}
+
 	runner := &pipeline.Runner{
 		Cfg:        cfg,
 		Prompts:    promptsReg,
@@ -255,6 +293,9 @@ func RunWithConfig(ctx context.Context, cfg *config.Config, opts Options, stdout
 		Research:   agent,
 		TimeBudget: timeBudget,
 		Logf:       func(format string, args ...any) { logf(format, args...) },
+		OnProgress: func(res *pipeline.Result) {
+			checkpoint(res, "in_progress", "")
+		},
 	}
 
 	var result *pipeline.Result
@@ -265,12 +306,15 @@ func RunWithConfig(ctx context.Context, cfg *config.Config, opts Options, stdout
 		// Normal full run
 		result, err = runner.Run(ctx)
 		if err != nil {
+			// Save failed checkpoint so the error leaves a trail.
+			checkpoint(result, "failed", err.Error())
 			return err
 		}
 	case "research":
 		logf("phase update: re-running research, script and render (from scratch)")
 		result, err = runner.Run(ctx)
 		if err != nil {
+			checkpoint(result, "failed", err.Error())
 			return err
 		}
 	case "script":
@@ -288,11 +332,17 @@ func RunWithConfig(ctx context.Context, cfg *config.Config, opts Options, stdout
 		// Need summary for writer. Use stored text.
 		summary, sumErr := runner.Summarize(ctx, prevBrief.Text)
 		if sumErr != nil {
+			checkpoint(&pipeline.Result{Brief: prevBrief}, "failed", fmt.Sprintf("update script summarize: %v", sumErr))
 			return fmt.Errorf("update script: summarize: %w", sumErr)
 		}
 		// Update runner's research topic to match loaded brief's topic if needed
 		result, err = runner.DoScriptLoop(ctx, prevBrief, summary)
 		if err != nil {
+			checkpoint(result, "failed", err.Error())
+			// Also checkpoint the attempted state if result is nil but we have prior research
+			if result == nil {
+				checkpoint(&pipeline.Result{Brief: prevBrief, Summary: summary}, "failed", err.Error())
+			}
 			return err
 		}
 	case "render":
@@ -379,6 +429,12 @@ func RunWithConfig(ctx context.Context, cfg *config.Config, opts Options, stdout
 	}
 
 	// ---- artifacts ----
+	finalStatus := "completed"
+	finalError := ""
+	if audioErr != nil {
+		finalStatus = "failed"
+		finalError = audioErr.Error()
+	}
 	written, err := artifacts.Write(episodeDir, artifacts.Options{
 		Topic:           opts.Topic,
 		Slug:            slug,
@@ -393,6 +449,8 @@ func RunWithConfig(ctx context.Context, cfg *config.Config, opts Options, stdout
 		AudioSeconds:    audioSeconds,
 		AudioSpeakerRef: voiceRefForMeta,
 		RenderedAudio:   rendered,
+		Status:          finalStatus,
+		Error:           finalError,
 	})
 	if err != nil {
 		return fmt.Errorf("artifacts: %w", err)
